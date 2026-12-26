@@ -185,14 +185,8 @@ complète de l'interface.
   fenêtre centrée avec « Garder les sauvegardes » en vert d'eau.
 
 ### Interface refaite
-- Nouveau look façon Wii : fenêtres en bulles, fond fixe « vagues
-  noires » partout (plus de fond par jeu).
+- Nouveau look : fenêtres en bulles, fond fixe.
 - Dock principal : Accueil, Bibliothèque, Installer, Paramètres.
-- Menu du jeu (Triangle) en fenêtre bulle centrée, pochette réduite.
-- Compatibilité retirée de la page principale, mais toujours accessible
-  via Réglages › Entretien du jeu.
-- Fenêtres Installer et Paramètres sur fond propre, sans les jeux
-  derrière.
 
 ### Base et visuels
 - Écran de chargement fonctionnel qui se remplit progressivement
