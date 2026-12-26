@@ -1466,6 +1466,24 @@ msgstr "Favoris"
 msgid "USB drive"
 msgstr "Disque USB"
 
+msgid "Console PS5"
+msgstr "Console PS5"
+
+msgid "Internal SSD"
+msgstr "SSD interne"
+
+msgid "%s free"
+msgstr "%s libres"
+
+msgid "Installing on the console's internal SSD: the game starts straight from the console, with no drive to keep plugged in. Saves stay on the console."
+msgstr "Installation sur le SSD interne de la console : démarrage direct depuis la console, sans disque à garder branché. Les sauvegardes restent sur la console."
+
+msgid "Games run from their installation drive, which must stay connected to a fast USB port. Saves stay on the console."
+msgstr "Les jeux s’exécutent depuis leur disque d’installation, qui doit rester connecté à un port USB rapide. Les sauvegardes restent sur la console."
+
+msgid "Installing on the extended storage: games launch from this drive. Saves stay on the console."
+msgstr "Installation sur le stockage étendu : les jeux se lancent depuis ce disque. Les sauvegardes restent sur la console."
+
 #. A filter on the Library tab, drawn as a small pill: keep it short.
 #: title/pc5_ui.c:77
 msgid "Needs attention"
@@ -3523,13 +3541,12 @@ msgstr "Jouer"
 msgid "No games yet"
 msgstr "Aucun jeu pour l'instant"
 
+msgid "Add a game"
+msgstr "Ajouter un jeu"
+
 #: title/pc5_ui.c:7566
-msgid ""
-"Put a game's folder in PC5/INSTALL on a USB drive, then open Install › "
-"Install games from USB."
-msgstr ""
-"Placez le dossier d'un jeu dans PC5/INSTALL sur un disque USB, puis ouvrez "
-"Installer › Installer des jeux par USB."
+msgid "Install your games from your plugged-in USB drive."
+msgstr "Installez vos jeux depuis votre disque USB branché."
 
 #: title/pc5_ui.c:7569
 msgid ""
@@ -8939,3 +8956,36 @@ msgstr "Saisissez d'abord le nom du dossier du jeu (sans / ni \\)."
 
 #~ msgid "Off. On holds the game at 30 fps and shows 60"
 #~ msgstr "Désactivée. Activée, elle bloque le jeu à 30 fps et affiche 60"
+
+#: title/pc5_ui.c
+msgid "Enter folder"
+msgstr "Entrer dans le dossier"
+
+#: title/pc5_ui.c
+msgid "Choose this folder"
+msgstr "Choisir ce dossier"
+
+#: title/pc5_ui.c
+msgid "Next drive"
+msgstr "Disque suivant"
+
+#: title/pc5_ui.c
+msgid "Scan all drives"
+msgstr "Scanner les disques"
+
+#: title/pc5_ui.c
+#, c-format
+msgid "Choose a game folder - %s"
+msgstr "Choisir le dossier d'un jeu - %s"
+
+#: title/pc5_ui.c
+msgid "No folders here"
+msgstr "Aucun dossier ici"
+
+#: title/pc5_ui.c
+msgid "No folder to choose in here. Circle goes up a level; Options scans the drives as before."
+msgstr "Aucun dossier à choisir ici. Rond remonte d'un niveau ; Options lance le scan des disques comme avant."
+
+#: title/pc5_ui.c
+msgid "Enter"
+msgstr "Entrer"

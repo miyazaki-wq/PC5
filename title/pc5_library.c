@@ -1702,23 +1702,16 @@ static void drop_update(const char *root, const char *prefix)
         rename(from, to);
 }
 
-/* A game installed on a USB drive (PC5/<name> there): its folder set aside on its drive as
- * PC5/.removing-<name>, its path in out (deleted after the game's Windows, or at the next
- * start). out "" when it has none, or the drive isn't plugged in. */
+/* A game installed on a USB drive (PC5/<name> there): in stock PC5 its folder is set
+ * aside on its drive as PC5/.removing-<name> and deleted with its Windows. Here it
+ * is left on the drive: out is always "" so no uninstall path deletes it. */
 static void usb_set_aside(const char *root, const char *prefix, char *out, size_t size)
 {
-    Pc5Info info;
-    char usb_dir[PC5_PATH], dir[PC5_PATH], base[PC5_PATH], leaf[PC5_PATH];
-
+    /* PC5 modified: uninstalling a game installed on an external drive removes only
+     * its Windows on the console. The game's own folder on that drive is the player's
+     * copy: it is left where it is, on every uninstall path (delete all or keep saves). */
+    (void)root; (void)prefix; (void)size;
     out[0] = 0;
-    if (pc5_info_read(root, prefix, &info) || strncmp(info.usb, PC5_USB_HOME "/", sizeof(PC5_USB_HOME)) ||
-        pc5_usb_game_dir(&info, usb_dir, sizeof(usb_dir)))
-        return;
-    const char *name = strrchr(usb_dir, '/');
-    pc5_copy(dir, sizeof(dir), usb_dir);
-    dir[name - usb_dir] = 0;
-    snprintf(base, sizeof(base), ".removing-%.200s", name + 1);
-    if (free_name(dir, base, leaf, sizeof(leaf)) || pc5_join(out, size, dir, leaf) || rename(usb_dir, out)) out[0] = 0;
 }
 
 /* Uninstalling, its own pictures left (pc5_remove_begin). */
@@ -2864,7 +2857,7 @@ uint64_t pc5_install_needs(const Pc5Folder *folder)
     return folder->bytes + TEMPLATE_ROOM + SPARE_ROOM;
 }
 
-double pc5_play_min_speed = 50.0;
+double pc5_play_min_speed = 0.0;   /* PC5 modified: 0 = no enforced minimum (stock: 50.0) */
 
 /* The biggest file in dir, depth levels down at most, looking at no more than *budget entries. */
 static void biggest_file(const char *dir, int depth, int *budget, char *out, size_t size, off_t *best)
@@ -3073,6 +3066,23 @@ static int install_begin(Pc5Install *install, const char *root, const char *temp
      * INSTALL folder. */
     needs = in_place || usb_root || install->take ? pc5_install_needs_usb(folder) : pc5_install_needs(folder);
     if (usb_root) {
+        /* PC5 modified: a folder already on this drive, wherever the player put it (outside
+         * the drive's PC5/INSTALL folder, PC5's own transfer area for the installers and
+         * zips it unpacks), is played from there as it is: nothing moved, nothing copied,
+         * only its Windows on the console (the in_place install below). Its folder stays
+         * exactly where the player left it, to play it from this drive or reinstall it. */
+        char relative[PC5_PATH], from_root[PC5_PATH];
+        int on_this_drive = !pc5_usb_install_root(folder->path, from_root, sizeof(from_root)) &&
+                            !strcmp(from_root, usb_root) &&
+                            !pc5_usb_relative(folder->path, relative, sizeof(relative));
+
+        if (on_this_drive &&
+            strncmp(relative, PC5_USB_HOME "/" PC5_INSTALL_FOLDER "/", sizeof(PC5_USB_HOME "/" PC5_INSTALL_FOLDER "/") - 1)) {
+            install->in_place = 1;
+            pc5_copy(info->usb, sizeof(info->usb), relative);
+        }
+    }
+    if (usb_root && !install->in_place) {
         /* On a USB drive: its folder in the drive's PC5 folder (PC5/<name>), its Windows on the
          * console; moved there at once from the drive's own PC5/INSTALL folder. */
         char home[PC5_PATH], leaf[PC5_PATH];
@@ -3110,11 +3120,11 @@ static int install_begin(Pc5Install *install, const char *root, const char *temp
             return fail(install, N_("Not enough space on the USB drive: the game needs %s and it has %s free."), need, have);
         }
     }
-    if (in_place && pc5_usb_relative(folder->path, info->usb, sizeof(info->usb)))
+    if (install->in_place && pc5_usb_relative(folder->path, info->usb, sizeof(info->usb)))
         return fail(install, N_("Only a game on a USB drive can play from it: this folder isn't on one."));
-    if (in_place && take_dir[0] && !strncmp(folder->path, take_dir, strlen(take_dir)))
+    if (install->in_place && take_dir[0] && !strncmp(folder->path, take_dir, strlen(take_dir)))
         return fail(install, N_("A game in PC5's INSTALL folder is installed, not played from there."));
-    if (in_place) {
+    if (install->in_place) {
         /* A slow port (USB 2.0) can't keep a game fed: refused, with where to plug in instead. */
         double speed = pc5_usb_read_speed(folder->path);
         if (speed > 0 && speed < pc5_play_min_speed)

@@ -25,9 +25,12 @@ int pc5_home_find(const char *root, const char *id, char out[PC5_HOME_ID]);
 int pc5_home_add(const char *root, const char *template_dir, const char *library_root, const char *id,
                  const char *prefix, const char *name, char out[PC5_HOME_ID], char *error, size_t size);
 
-/* Deletes every tile of game id under root. How many, or -1 when one could
- * not be deleted. */
-int pc5_home_remove(const char *root, const char *id);
+/* Deletes every tile of game id under root: the console unregisters it through
+ * PC5's remover payload in app (NULL app for none, as in the tests), its folder
+ * is deleted, and its registered copies under user (appmeta/ and app/, which
+ * ShadowMountPlus made for it; NULL user for none). How many, or -1 when one's
+ * folder could not be deleted. */
+int pc5_home_remove(const char *root, const char *id, const char *user, const char *app);
 
 /* The tile's picture from a 2:3 cover (NULL for none: the tint alone). */
 int pc5_home_icon(const Pc5Image *cover, uint32_t tint, Pc5Image *icon);

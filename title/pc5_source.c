@@ -177,6 +177,30 @@ int pc5_source_setups(const Pc5Source *source, char (*out)[PC5_PATH], int max)
     return n;
 }
 
+static int helper_folder(const char *relative); /* defined below */
+
+/* How many folders directly in path the scan would offer as games (the same folders
+ * scan_folder offers): 2 or more means path holds games rather than being one itself. */
+static int game_subfolders(const char *path)
+{
+    DIR *dir = opendir(path);
+    struct dirent *entry;
+    int count = 0;
+
+    if (!dir) return 0;
+    while ((entry = readdir(dir))) {
+        char inner[PC5_PATH];
+        if (system_folder(entry->d_name) || helper_folder(entry->d_name) ||
+            !pc5_casecmp(entry->d_name, "Games") || !pc5_casecmp(entry->d_name, "PC5") ||
+            strlen(entry->d_name) >= PC5_NAME || pc5_join(inner, sizeof(inner), path, entry->d_name) ||
+            !pc5_is_dir(inner) || ps5_app(inner) || !holds_program(inner, PC5_DEPTH))
+            continue;
+        count++;
+    }
+    closedir(dir);
+    return count;
+}
+
 int pc5_source_scan(const char *const roots[], Pc5Source *out, int max)
 {
     int count = 0;
@@ -193,6 +217,21 @@ int pc5_source_scan(const char *const roots[], Pc5Source *out, int max)
             if (!pc5_casecmp(entry->d_name, "Games") && !pc5_join(games, sizeof(games), roots[i], entry->d_name) &&
                 pc5_is_dir(games))
                 scan_folder(games, i, out, max, &count);
+        closedir(dir);
+        /* PC5 modified: a folder holding several games (say a "Jeux PC" folder) is offered
+         * above as one piece, to be installed whole. Look into it too, so each game in it
+         * is offered on its own. A folder with fewer than two game folders in it is one
+         * game (its Binaries and such are not offered separately), left as it is. */
+        dir = opendir(roots[i]);
+        if (!dir) continue;
+        while ((entry = readdir(dir))) {
+            char inner[PC5_PATH];
+            if (system_folder(entry->d_name) || !pc5_casecmp(entry->d_name, "Games") ||
+                !pc5_casecmp(entry->d_name, "PC5") || pc5_join(inner, sizeof(inner), roots[i], entry->d_name) ||
+                !pc5_is_dir(inner) || ps5_app(inner))
+                continue;
+            if (game_subfolders(inner) >= 2) scan_folder(inner, i, out, max, &count);
+        }
         closedir(dir);
     }
     qsort(out, (size_t)count, sizeof(out[0]), by_name);

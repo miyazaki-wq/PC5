@@ -85,6 +85,7 @@ int pc5_read_file(const char *path, Pc5Buf *out, size_t max);
 int pc5_write_file(const char *path, const void *data, size_t size);
 /* Free bytes on the file system that holds path; -1 if unknown. */
 int pc5_free_bytes(const char *path, uint64_t *bytes);
+int pc5_space_bytes(const char *path, uint64_t *free_bytes, uint64_t *total_bytes);
 
 /* ---- SHA-256 ---------------------------------------------------------------------- */
 typedef struct Pc5Sha256 {

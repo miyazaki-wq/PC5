@@ -151,3 +151,9 @@ payload SDK and boilerplate, and the Lapy helper. Also:
 
 PC5 is not made by or connected to Sony, Valve, GOG, GitHub, PCGamingWiki or the Wikimedia
 Foundation.
+## Aperçu de l’interface
+
+![Accueil](docs/screenshots/accueil.jpg)
+![Bibliothèque](docs/screenshots/bibliotheque.jpg)
+![Installer](docs/screenshots/installer.jpg)
+![Destination d’installation](docs/screenshots/destination.jpg)

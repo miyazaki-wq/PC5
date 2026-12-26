@@ -41,66 +41,78 @@ static void compatibility_screen(Pc5Ui *ui, Pc5Canvas *c)
     int indices[PC5_COMPAT_MAX], count = compatibility_indices(ui, indices);
     dim(c, 210);
     top_bar(ui, c); /* This is now a tab: keep its navigation fully readable. */
-    panel(c, 48, 120, 1824, 850);
-    pc5_text(c, &ui->fonts, PC5_FACE_HEAD, 90, 182, C_TEXT, T("Game compatibility"), 800, 0);
-    pc5_round_rect(c, 1010, 140, 480, 56, 14, C_ROW);
-    pc5_round_frame(c, 1010, 140, 480, 56, 14, 2, C_ACCENT);
+    panel(c, 210, 150, 1500, 792);
+    pc5_text(c, &ui->fonts, PC5_FACE_HEAD, 252, 212, C_TEXT, T("Game compatibility"), 640, 0);
+    pc5_round_rect(c, 920, 170, 480, 56, 14, C_ROW);
+    pc5_round_frame(c, 920, 170, 480, 56, 14, 2, C_ACCENT);
     Hint share[] = { { G_OPTIONS_PAD, T("Share your experience") } };
     int share_width = glyph_width(ui, G_OPTIONS_PAD) + 12 +
                       pc5_text_width(&ui->fonts, PC5_FACE_BODY, share[0].label);
-    hints(ui, c, 1250 - share_width / 2, 176, share, 1);
+    hints(ui, c, 1160 - share_width / 2, 206, share, 1);
     if (!ui->compat_detail)
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 1820, 182, C_DIM, T("L1 / R1: Change tab"), 500, 2);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 1668, 212, C_DIM, T("L1 / R1: Change tab"), 460, 2);
     char line[512];
     snprintf(line, sizeof(line), "%s: %s   |   %s: %s   |   %d / %d",
         T("Search"), ui->compat_query[0] ? ui->compat_query : T("All games"), T("Filter"),
         ui->compat_filter ? T(pc5_compat_status(ui->compat_filter)) : T("All"), count, ui->compatibility.count);
-    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 90, 232, C_DIM, line, 1700, 0);
+    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 252, 262, C_DIM, line, 1100, 0);
     if (ui->compat_at >= count) ui->compat_at = count ? count - 1 : 0;
     int from = ui->compat_at / 8 * 8;
     for (int n = from; n < count && n < from + 8; ++n) {
         const Pc5CompatEntry *e = &ui->compatibility.entries[indices[n]];
-        int y = 260 + (n - from) * 72;
-        pc5_round_rect(c, 80, (float)y, 860, 64, 12, n == ui->compat_at ? C_ROW : C_PANEL);
-        if (n == ui->compat_at) pc5_round_frame(c, 80, (float)y, 860, 64, 12, 2, C_ACCENT);
-        pc5_circle(c, 105, (float)y + 32, 7, compatibility_color(e->status));
-        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, 126, y + 41, C_TEXT, e->title, 790, 0);
+        int y = 290 + (n - from) * 62;
+        if (n == ui->compat_at) {
+            /* the selection bubble, as in the other lists */
+            pc5_shadow(c, 242, (float)y + 3, 700, 54, 27, 12, 0x90000000u);
+            pc5_round_rect(c, 242, (float)y, 700, 54, 27, 0x33ffffffu);
+            pc5_round_rect(c, 248, (float)y + 4, 688, 22, 11, 0x2effffffu);
+            pc5_round_frame(c, 242, (float)y, 700, 54, 27, 2, 0xffe7b952u);
+        } else pc5_round_rect(c, 242, (float)y, 700, 58, 12, C_PANEL);
+        pc5_circle(c, 267, (float)y + 27, 7, compatibility_color(e->status));
+        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, 288, y + 35, C_TEXT, e->title, 640, 0);
     }
-    if (!count) pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, 100, 340, 780, 4, 44, C_DIM,
+    if (!count) pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, 252, 340, 700, 4, 44, C_DIM,
         ui->compatibility.running ? T("Loading community reports...") : T("No matching games. Refresh or change the search and filter."), 0);
     if (count) {
         const Pc5CompatEntry *e = &ui->compatibility.entries[indices[ui->compat_at]];
-        pc5_text_wrap(c, &ui->fonts, PC5_FACE_HEAD, 985, 305, 800, 2, 48, C_TEXT, e->title, 0);
-        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, 985, 415, compatibility_color(e->status), T(pc5_compat_status(e->status)), 800, 0);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_HEAD, 990, 335, 678, 2, 48, C_TEXT, e->title, 0);
+        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, 990, 425, compatibility_color(e->status), T(pc5_compat_status(e->status)), 678, 0);
         snprintf(line, sizeof(line), "PC5: %s  |  %s", e->version[0] ? e->version : "—", e->controller);
-        pc5_text(c, &ui->fonts, PC5_FACE_BODY, 985, 468, C_DIM, line, 800, 0);
-        pc5_text_wrap(c, &ui->fonts, PC5_FACE_SMALL, 985, 515, 800, 2, 36, C_DIM, e->store, 0);
-        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, 985, 605, C_ACCENT, T("Settings that helped"), 800, 0);
-        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, 985, 650, 800, 4, 40, C_TEXT,
+        pc5_text(c, &ui->fonts, PC5_FACE_BODY, 990, 478, C_DIM, line, 678, 0);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_SMALL, 990, 525, 678, 2, 36, C_DIM, e->store, 0);
+        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, 990, 605, C_ACCENT, T("Settings that helped"), 678, 0);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, 990, 650, 678, 4, 40, C_TEXT,
             e->settings[0] ? e->settings : T("No settings reported"), 0);
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 985, 842, C_DIM, e->author, 800, 0);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 990, 812, C_DIM, e->author, 678, 0);
     }
-    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 90, 880, C_DIM,
-        ui->compatibility.running ? T("Checking for updates...") : ui->compatibility.error[0] ? T(ui->compatibility.error) :
-        ui->compatibility.cached ? T("Saved list • Refresh to check for changes") : T("Last checked this session • Automatic refresh every minute"), 1700, 0);
-    if (ui->compatibility.checked) {
-        int64_t checked = ui->compatibility.checked;
-        int64_t z = checked / 86400 + 719468, era = z / 146097, doe = z - era * 146097;
-        int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
-        int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
-        int month = (int)(mp < 10 ? mp + 3 : mp - 9), day = (int)(doy - (153 * mp + 2) / 5 + 1);
-        int year = (int)(yoe + era * 400 + (month <= 2));
-        char date[64], stamp[128];
-        snprintf(date, sizeof(date), "%04d-%02d-%02d %02d:%02d UTC", year, month, day, (int)(checked % 86400 / 3600), (int)(checked % 3600 / 60));
-        snprintf(stamp, sizeof(stamp), "%s: %s", T("Last checked"), date);
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 90, 914, C_DIM, stamp, 1000, 0);
+    {
+        /* Footer centred in the panel, two spaced lines: the status with the
+         * last-check stamp on one, the community note on the next. */
+        char footer[512], stamp[160] = "";
+        const char *status = ui->compatibility.running ? T("Checking for updates...") : ui->compatibility.error[0] ? T(ui->compatibility.error) :
+            ui->compatibility.cached ? T("Saved list • Refresh to check for changes") : T("Last checked this session • Automatic refresh every minute");
+        if (ui->compatibility.checked) {
+            int64_t checked = ui->compatibility.checked;
+            int64_t z = checked / 86400 + 719468, era = z / 146097, doe = z - era * 146097;
+            int64_t yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+            int64_t doy = doe - (365 * yoe + yoe / 4 - yoe / 100), mp = (5 * doy + 2) / 153;
+            int month = (int)(mp < 10 ? mp + 3 : mp - 9), day = (int)(doy - (153 * mp + 2) / 5 + 1);
+            int year = (int)(yoe + era * 400 + (month <= 2));
+            char date[64];
+            snprintf(date, sizeof(date), "%04d-%02d-%02d %02d:%02d UTC", year, month, day, (int)(checked % 86400 / 3600), (int)(checked % 3600 / 60));
+            snprintf(stamp, sizeof(stamp), "%s: %s", T("Last checked"), date);
+        }
+        if (stamp[0]) snprintf(footer, sizeof(footer), "%s   •   %s", status, stamp);
+        else pc5_copy(footer, sizeof(footer), status);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 960, 846, C_DIM, footer, 1340, 1);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 960, 876, C_DIM, T("Community reports: results depend on the game build, settings and PC5 version."), 1340, 1);
     }
-    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 90, 950, C_DIM, T("Community reports: results depend on the game build, settings and PC5 version."), 1700, 0);
     if (!ui->compat_detail)
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 1810, 914, C_DIM, T("Left / Right: Page"), 600, 2);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, 1668, 262, C_DIM, T("Left / Right: Page"), 600, 2);
     Hint list[] = { { accept_glyph(ui), T("Details") }, { G_SQUARE, T("Filter") }, { G_L2, T("Search") },
         { G_R2, T("Clear search") }, { G_TRIANGLE, T("Refresh") }, { G_OPTIONS_PAD, T("Share") } };
-    hints(ui, c, 90, 1024, list, 6);
+    hints_small(ui, c, 252, 912, list, 6);
+    wii_dock(ui, c);
     if (ui->compat_detail && count) {
         const Pc5CompatEntry *e = &ui->compatibility.entries[indices[ui->compat_at]];
         dim(c, 225); panel(c, 160, 150, 1600, 790);

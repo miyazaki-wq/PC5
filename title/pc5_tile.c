@@ -565,8 +565,16 @@ int pc5_tile_refresh(const char *tiles, const char *pc5, const char *library_roo
     DIR *dir;
     struct dirent *entry;
     int refreshed = 0;
+    Pc5Library *library = NULL;
 
     if (!tiles || !pc5 || !absolute_path(pc5) || !(dir = opendir(tiles))) return 0;
+    /* The library, to tell a tile of a game that is still there from an orphan (below).
+     * Membership only: a game on a USB drive that is not plugged in is still in the
+     * library, its profile being on the console. */
+    if (library_root && (library = pc5_alloc(sizeof(*library))) && pc5_library_load(library_root, library)) {
+        pc5_free(library);
+        library = NULL;   /* a library that could not be read: no tile is an orphan */
+    }
     while ((entry = readdir(dir))) {
         char folder[PC5_PATH], game[PC5_ID], prefix[PC5_ID], runtime[PC5_PATH], error[PC5_ERROR], ours[PC5_PATH],
              theirs[PC5_PATH];
@@ -586,6 +594,26 @@ int pc5_tile_refresh(const char *tiles, const char *pc5, const char *library_roo
             pc5_is_file(theirs) && pc5_format(theirs, sizeof(theirs), "%s/sce_sys/param.json", runtime) == 0 &&
             pc5_is_file(theirs))
             continue;
+        /* PC5 modified: a tile of this PC5 whose game is no longer in the library -
+         * profile file gone and no listing for it either, the library deleted outside
+         * PC5 or the game uninstalled outside it - is an orphan: ShadowMountPlus would
+         * keep registering its folder, so the folder is deleted, as turning the tile
+         * off does. Both must agree the game is gone: a profile file still there (the
+         * listing merely missed it) keeps the tile, as does a listing whose profile
+         * file was taken away by hand. */
+        if (library && pc5_library_find(library, game) < 0) {
+            char profile[PC5_PATH];
+
+            if (!pc5_format(profile, sizeof(profile), "%s/profiles/%s.profile", library_root, game) &&
+                !pc5_is_file(profile)) {
+                delete_tree(folder);
+                snprintf(line, sizeof(line), "PC5 tile removed %s game=%s: not in the library%s", entry->d_name, game,
+                         pc5_exists(folder) ? " (its folder could not be deleted)" : "");
+                if (log) log(context, line);
+                if (!pc5_exists(folder)) refreshed++;
+                continue;
+            }
+        }
         tile_prefix(folder, prefix, sizeof(prefix));
         if (!prefix[0]) pc5_copy(prefix, sizeof(prefix), game);
         /* This PC5's program, with this folder as its runtime. */
@@ -603,6 +631,7 @@ int pc5_tile_refresh(const char *tiles, const char *pc5, const char *library_roo
         if (!status) refreshed++;
     }
     closedir(dir);
+    if (library) pc5_free(library);
     return refreshed;
 }
 

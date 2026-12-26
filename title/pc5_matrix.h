@@ -1,8 +1,9 @@
 /* SPDX-License-Identifier: GPL-3.0-or-later */
-/* PC5: what shows while a game starts, until its first picture: a gaming PC
- * glowing blue (art/loading.jpg, built in) or the player's own picture
- * (pc5_loading_own), and in its bottom right corner "LAUNCHING GAME" and a
- * circle spinning, no game's name. It doesn't say how far the start is: it spins until the game
+/* PC5: what shows while a game starts, until its first picture: the built-in
+ * picture (art/loading.jpg), the game's name at its top and the picture's own
+ * loading bar filling little by little; or the player's own picture
+ * (pc5_loading_own) with "LAUNCHING GAME" and a circle spinning in its bottom
+ * right corner. It doesn't say how far the start is: it fills until the game
  * shows. Drawn on the CPU into a 1280x720 B,G,R,X frame (the title shows it
  * scaled to the screen), a step every 33 ms. (Named for the falling code it
  * showed before 2.1.2.) */
@@ -15,8 +16,8 @@ enum { PC5_MATRIX_WIDTH = 1280, PC5_MATRIX_HEIGHT = 720, PC5_MATRIX_STEP_MS = 33
 
 typedef struct Pc5Matrix Pc5Matrix;
 
-/* The fonts are taken over (and freed with the matrix); title and seed aren't used
- * any more. NULL when out of memory. */
+/* The fonts are taken over (and freed with the matrix); title is shown at the top,
+ * seed isn't used any more. NULL when out of memory. */
 Pc5Matrix *pc5_matrix_create(Pc5Fonts *fonts, const char *title, uint32_t seed);
 void pc5_matrix_destroy(Pc5Matrix *matrix);
 /* The same with fonts the caller keeps (PC5's own, while it hands the game over), shown at once

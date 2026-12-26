@@ -491,6 +491,14 @@ step_title() {
         "$PW/wine/ps5/pw_wine_prx.c" -lpthread -o "$PW/dist/$TITLE/pc5child.elf"
     [[ $(head -c 4 "$PW/dist/$TITLE/pc5child.elf" | od -An -tx1 | tr -d ' \n') == 7f454c46 ]] ||
         { echo "pc5child.elf is not an ELF file" >&2; return 1; }
+    # The one-shot remover of a tile (title/child/pc5remover.c, adapted from Playden's
+    # title-remover): elfldr runs it outside PC5, so the console unregisters the tile
+    # (libSceAppInstUtil is not PC5's to load).
+    "$sdk/bin/prospero-clang" -std=c11 -O2 -Wall -Wextra -Werror -I"$PW/src" -I"$PW/include" \
+        "$PW/native/child/pc5remover.c" -lSceIpmi -lSceAppInstUtil -lSceUserService \
+        -lSceSystemService -o "$PW/dist/$TITLE/pc5remover.elf"
+    [[ $(head -c 4 "$PW/dist/$TITLE/pc5remover.elf" | od -An -tx1 | tr -d ' \n') == 7f454c46 ]] ||
+        { echo "pc5remover.elf is not an ELF file" >&2; return 1; }
     # The eboot's imports, each from a library a title gets. A title's imports from
     # libkernel_sys, libkernel_web and libScePosixForWebKit stay empty, and a call to one
     # jumps to nothing; the console's statvfs and fstatvfs go through libkernel_sys.

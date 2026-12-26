@@ -53,21 +53,21 @@ enum { W = 1920, H = 1080, FLOOR_Y = 750, MARGIN = 72 };
 static int right_to_left(void) { return !strcmp(pc5_i18n_code(), "ar"); }
 
 /* Home's covers along the bottom, and the Games tab's grid. */
-enum { COVER_W = 200, COVER_H = 300, COVER_GAP = 18, ROW_TOP = 612, CHOSEN_W = 222, CHOSEN_H = 333, GRID_COLUMNS = 7 };
+enum { COVER_W = 180, COVER_H = 270, COVER_GAP = 18, ROW_TOP = 648, CHOSEN_W = 200, CHOSEN_H = 300, GRID_COLUMNS = 4 };
 
 
-#define C_TEXT 0xffffffffu
-#define C_DIM 0xff9aa3afu
-#define C_FAINT 0xff6b7280u
-#define C_ICON 0xffd7dce3u
-#define C_PANEL 0xff121419u
-#define C_EDGE 0xff262a33u
-#define C_ROW 0xff1d222bu
-#define C_ACCENT 0xff7c9cffu
+#define C_TEXT 0xfff6ead2u
+#define C_DIM 0xffb7bed4u
+#define C_FAINT 0xff8089a8u
+#define C_ICON 0xfff3e7c8u
+#define C_PANEL 0xff151c26u
+#define C_EDGE 0xff3d4a7au
+#define C_ROW 0xff22303fu
+#define C_ACCENT 0xff2ec4b6u
 #define C_WARN 0xfff5b342u
 #define C_BAD 0xffff6b6bu
 #define C_RED 0xffe5484du
-#define C_DEFAULT_TINT 0xff2a3442u
+#define C_DEFAULT_TINT 0xff232c52u
 
 /* The library's tabs (Settings and Install open their pages), and the Library tab's lists. */
 enum { TAB_HOME, TAB_LIBRARY, TAB_COMPATIBILITY, TAB_INSTALL, TAB_SETTINGS, TABS };
@@ -345,7 +345,7 @@ static int game_row_find(const Pc5Controls *controls, int kind, GameRow row, int
 typedef enum PadRowKind { PR_STICK, PR_DIRECTION, PR_SPEED, PR_SLOW, PR_SLOW_PERCENT, PR_BUTTON, PR_TOUCH_MODE, PR_RESET,
                           PR_SAVE_MAPPING, PR_USE_MAPPING } PadRowKind;
 typedef struct PadRow { PadRowKind kind; int index; } PadRow;
-enum { PAD_ROWS = 40, PAD_VISIBLE = 10, PAD_PITCH = 74, KEY_COLS = 8 };
+enum { PAD_ROWS = 40, PAD_VISIBLE = 9, PAD_PITCH = 74, KEY_COLS = 8 };
 
 static int pad_rows(const Pc5Controls *controls, PadRow rows[PAD_ROWS], int has_mapping)
 {
@@ -561,6 +561,9 @@ struct Pc5Ui {
     Cover covers[PC5_MAX_GAMES];
     int selected;
     float scroll;
+    float carousel_pos, carousel_from;   /* the library carousel gliding to list_item */
+    uint64_t carousel_ms;
+    int carousel_for, carousel_init;
     float glow[3], glow_target[3];
     char clock[32];
     uint64_t clock_checked;
@@ -722,6 +725,12 @@ struct Pc5Ui {
     unsigned web_uploads_seen;
     int install_only;              /* S_SCAN and S_SOURCES: the INSTALL folder's games only */
     const char *scan_roots[16];
+    /* S_SOURCES as a folder browser (PC5 modified): the player walks the drive himself and
+     * chooses a folder; only that folder is then read (S_READING). browse_dir is where he
+     * is, browse_root the drive's top; scan_roots[0] is browse_root and the entries are the
+     * folders in browse_dir, as sources with setup 0. */
+    int browse;
+    char browse_root[PC5_PATH], browse_dir[PC5_PATH];
     int removing_kind;             /* S_REMOVING: 0 an uninstall, 1 one that keeps the saves, 2 kept saves deleted */
     char use_saves[PC5_PATH];      /* S_SAVES_ASK: the kept saves the game being installed can have */
     Pc5Saves *saves;               /* Settings › Uninstall game: the kept saves, after the games */
@@ -1133,9 +1142,19 @@ static void make_backdrop(Pc5Ui *ui)
     ui->backdrop = pc5_alloc((size_t)W * H * 4);
     ui->composed = pc5_alloc((size_t)W * H * 4);
     if (!ui->falloff || !ui->backdrop || !ui->composed) return;
+    /* The one fixed wallpaper: dark waves along the bottom, three near-black
+     * bands sweeping gently. Every channel stays under 32, like the rest of
+     * this backdrop, so the glow added on top keeps its headroom. */
+    static float wave_y[3][W];
+    for (int x = 0; x < W; x++) {
+        float fx = (float)x;
+        wave_y[0][x] = 878 + 36 * sinf(fx * 0.0040f + 0.6f) + 13 * sinf(fx * 0.0110f);
+        wave_y[1][x] = 938 + 32 * sinf(fx * 0.0034f + 2.3f) + 11 * sinf(fx * 0.0090f + 1.0f);
+        wave_y[2][x] = 998 + 28 * sinf(fx * 0.0029f + 4.1f) + 9 * sinf(fx * 0.0080f + 2.0f);
+    }
     for (int y = 0; y < H; y++) {
         float t = (float)y / (H - 1);
-        int r = (int)(13 + (5 - 13) * t), g = (int)(15 + (6 - 15) * t), b = (int)(20 + (9 - 20) * t);
+        int r = (int)(22 + (10 - 22) * t), g = (int)(26 + (12 - 26) * t), b = (int)(31 + (18 - 31) * t);
         for (int x = 0; x < W; x++) {
             /* A soft ellipse behind the chosen cover, and a faint floor. */
             float dx = (x - 960.0f) / 1150.0f, dy = (y - 430.0f) / 640.0f, d = dx * dx + dy * dy;
@@ -1143,14 +1162,21 @@ static void make_backdrop(Pc5Ui *ui)
             float floor = y > FLOOR_Y ? expf(-(y - FLOOR_Y) / 90.0f) * 0.25f * (1 - fabsf(x - 960.0f) / 1400.0f) : 0;
             float v = glow * 0.62f + (floor > 0 ? floor : 0);
             ui->falloff[(size_t)y * W + (size_t)x] = (uint8_t)(v > 1 ? 255 : v * 255);
+            if (y >= 760) {
+                if (y >= wave_y[2][x]) { r = 11; g = 14; b = 20; }
+                else if (y >= wave_y[1][x]) { r = 16; g = 20; b = 27; }
+                else if (y >= wave_y[0][x]) {
+                    r = 20; g = 25; b = 31;
+                    if (y < wave_y[0][x] + 3) { r = 27; g = 31; b = 31; }
+                }
+            }
             ui->backdrop[(size_t)y * W + (size_t)x] = pc5_rgba(r, g, b, 255);
         }
     }
-    /* PC5's own picture behind a game without a background, shaded as one is. */
-    if (ui->art_hero.px && !background_prepare(&ui->art_hero, ui->composed, right_to_left())) {
-        ui->hero_backdrop = 1;
-        ui->composed_ready = 1;
-    }
+    /* One fixed wallpaper for every game (the dark waves above): PC5's own
+     * hero picture is no longer used behind the menus, and per-game background
+     * pictures are not shown either (see backdrop()). Covers and tile icons
+     * are untouched. */
 }
 
 static void queue_free(Pc5Ui *ui)
@@ -2250,8 +2276,9 @@ static void begin_reset(Pc5Ui *ui)
     go(ui, S_INSTALL);
 }
 
-/* The USB drives' PC5/INSTALL folders, made on each drive plugged in that can be written to;
- * how many drives there are. */
+/* The USB drives' PC5/INSTALL folders, where the player made one himself; how many drives
+ * there are. PC5 modified: never created on a drive: a drive holding games elsewhere is
+ * left as it is. A PC5/INSTALL folder the player made himself is offered, as PC5's own is. */
 static int usb_install_refresh(Pc5Ui *ui)
 {
     int drives = 0;
@@ -2263,7 +2290,7 @@ static int usb_install_refresh(Pc5Ui *ui)
         if (!root) break;
         if (!pc5_is_dir(root)) continue;
         drives++;
-        if (!pc5_is_dir(drop) && (access(root, W_OK) || pc5_mkdirs(drop))) continue;
+        if (!pc5_is_dir(drop)) continue;   /* PC5 modified: offered if there, never created */
         pc5_copy(ui->usb_install[i], sizeof(ui->usb_install[i]), drop);
     }
     ui->usb_seen = drives;
@@ -2279,6 +2306,93 @@ static int install_folders(const Pc5Ui *ui, const char **roots)
         if (ui->usb_install[i][0]) roots[n++] = ui->usb_install[i];
     roots[n] = NULL;
     return n;
+}
+
+/* PC5 modified: folders the browser does not show (hidden, and the system's own). */
+static int browse_skip(const char *name)
+{
+    return name[0] == '.' ||
+           !pc5_casecmp(name, "System Volume Information") ||
+           !pc5_casecmp(name, "$RECYCLE.BIN");
+}
+
+/* The folders in ui->browse_dir as sources (setup 0), sorted by name, at most PC5_SOURCES:
+ * the player chooses one (Square in S_SOURCES) and only that folder is read. Nothing on
+ * the drive is looked at beyond this one level of listing: no scan of the drive. */
+static void browse_fill(Pc5Ui *ui)
+{
+    DIR *dir;
+    struct dirent *entry;
+    int count = 0;
+
+    ui->scan_roots[0] = ui->browse_root;
+    ui->scan_roots[1] = NULL;
+    memset(ui->ticked, 0, sizeof(ui->ticked));
+    ui->menu = 0;
+    ui->list_top = 0;
+    if (!(dir = opendir(ui->browse_dir))) {
+        ui->source_count = 0;
+        return;
+    }
+    while ((entry = readdir(dir))) {
+        char path[PC5_PATH];
+        Pc5Source *source;
+        int at;
+
+        if (browse_skip(entry->d_name) || pc5_join(path, sizeof(path), ui->browse_dir, entry->d_name) ||
+            !pc5_is_dir(path))
+            continue;
+        /* keep the smallest names, in order */
+        if (count == PC5_SOURCES && pc5_casecmp(entry->d_name, ui->sources[count - 1].name) >= 0) continue;
+        at = count < PC5_SOURCES ? count++ : PC5_SOURCES - 1;
+        while (at > 0 && pc5_casecmp(entry->d_name, ui->sources[at - 1].name) < 0) {
+            ui->sources[at] = ui->sources[at - 1];
+            at--;
+        }
+        source = &ui->sources[at];
+        memset(source, 0, sizeof(*source));
+        pc5_copy(source->name, sizeof(source->name), entry->d_name);
+        pc5_copy(source->path, sizeof(source->path), path);
+        source->drive = 0;
+    }
+    closedir(dir);
+    ui->source_count = count;
+}
+
+/* The next USB drive after the one being browsed, at its top again; staying if none other. */
+static void browse_next_drive(Pc5Ui *ui)
+{
+    int current = -1, next = -1, first = -1, at;
+
+    for (int i = 0; ui->usb_roots && ui->usb_roots[i]; i++) {
+        if (strncmp(ui->usb_roots[i], "/mnt/ext", 8) || !pc5_is_dir(ui->usb_roots[i])) continue;
+        if (first < 0) first = i;
+        if (!strcmp(ui->usb_roots[i], ui->browse_root)) current = i;
+        else if (current >= 0 && next < 0) next = i;
+    }
+    at = next >= 0 ? next : first;
+    if (at < 0 || at == current) return;
+    pc5_copy(ui->browse_root, sizeof(ui->browse_root), ui->usb_roots[at]);
+    pc5_copy(ui->browse_dir, sizeof(ui->browse_dir), ui->browse_root);
+    browse_fill(ui);
+}
+
+/* Walk a USB drive by hand (Settings › Install): the first USB drive there is, at its top.
+ * Extended storage is not browsed, as the scan does not look at its top either. */
+static void browse_open(Pc5Ui *ui)
+{
+    ui->browse = 1;
+    ui->browse_root[0] = 0;
+    for (int i = 0; ui->usb_roots && ui->usb_roots[i]; i++)
+        if (strncmp(ui->usb_roots[i], "/mnt/ext", 8) && pc5_is_dir(ui->usb_roots[i])) {
+            pc5_copy(ui->browse_root, sizeof(ui->browse_root), ui->usb_roots[i]);
+            break;
+        }
+    if (!ui->browse_root[0])
+        pc5_copy(ui->browse_root, sizeof(ui->browse_root), ui->usb_roots && ui->usb_roots[0] ? ui->usb_roots[0] : "");
+    pc5_copy(ui->browse_dir, sizeof(ui->browse_dir), ui->browse_root);
+    browse_fill(ui);
+    say(ui, "PC5 browse dir=%s folders=%d", ui->browse_dir, ui->source_count);
 }
 
 static int unpack_known(const Pc5Ui *ui, const Pc5Source *source);
@@ -2379,6 +2493,8 @@ static void progress_redraw(Pc5Ui *ui, int step, uint64_t bytes, uint32_t items)
     ui->progress_at = ui->now;
     ui->dirty = 1;
 }
+
+static void home_tile_auto(Pc5Ui *ui, const char *id, char tile_out[PC5_HOME_ID]);
 
 static void install_progress(Pc5Ui *ui)
 {
@@ -2487,8 +2603,13 @@ static void install_progress(Pc5Ui *ui)
         pc5_install_end(&ui->install);
         ui->installing = 0;
         library_reload(ui, id);
-        message(ui, 1, title, saves ? T("It's in your library, with the saves and settings it had before.")
-                                    : T("It's in your library. Press the button to play it from there."), S_LIBRARY);
+        {
+            char tile[PC5_HOME_ID] = "";
+            home_tile_auto(ui, id, tile);
+            message(ui, 1, title, tile[0] ? T("It's in your library, and its tile is on your home screen once you close PC5. It starts the game straight away.")
+                                          : saves ? T("It's in your library, with the saves and settings it had before.")
+                                                  : T("It's in your library. Press the button to play it from there."), S_LIBRARY);
+        }
     } else {
         char title[200], body[1400];
         int cancelled = phase == PC5_INSTALL_CANCELLED;
@@ -2679,8 +2800,6 @@ static void language_apply(Pc5Ui *ui)
         pc5_copy(ui->bg_job.key, sizeof(ui->bg_job.key), "layout-stale");
         ui->bg_has = ui->bg_old_has = 0;
         ui->hero_for = -1;
-        if (ui->composed && ui->art_hero.px)
-            (void)background_prepare(&ui->art_hero, ui->composed, right_to_left());
     }
     int font = 0;
     if (!language->cjk) pc5_fonts_extra(&ui->fonts, NULL);
@@ -2813,10 +2932,8 @@ static void setting_text(Pc5Ui *ui, SettingRow row, const char **label, char *ab
         break;
     case SR_COMPAT_TAB:
         *label = T("Compatibility tab");
-        pc5_copy(about, about_size, set->compatibility_tab
-                                        ? T("Shown at the top beside Library")
-                                        : T("Hidden: the list stays in Settings \xe2\x80\xba Game maintenance"));
-        pc5_copy(value, value_size, set->compatibility_tab ? T("Shown") : T("Hidden"));
+        pc5_copy(about, about_size, T("Hidden: the list stays in Settings \xe2\x80\xba Game maintenance"));
+        pc5_copy(value, value_size, T("Hidden"));
         break;
     case SR_GITHUB: {
         char login[64];
@@ -3085,8 +3202,9 @@ static void web_apply(Pc5Ui *ui)
 static int usb_install_refresh(Pc5Ui *ui);
 static int install_waiting_count(const Pc5Ui *ui);
 
-/* A USB drive plugged in while the library shows: its PC5/INSTALL folder made, and the games
- * waiting there (and in PC5's own) offered, as when PC5 opens. Looked at every few seconds. */
+/* A USB drive plugged in while the library shows: the games waiting in its PC5/INSTALL
+ * folder (and in PC5's own) offered, as when PC5 opens. Looked at every few seconds.
+ * PC5 modified: the folder is never made on the drive, only used when it is there. */
 static void usb_plugged_check(Pc5Ui *ui)
 {
     int drives = 0;
@@ -3137,7 +3255,7 @@ static int setting_change(Pc5Ui *ui, SettingRow row, int step)
     Pc5Settings *set = &ui->settings;
     switch (row) {
     case SR_KEEP_LOGS: set->keep_logs = !set->keep_logs; break;
-    case SR_COMPAT_TAB: set->compatibility_tab = !set->compatibility_tab; break;
+    case SR_COMPAT_TAB: set->compatibility_tab = 0; /* kept off the main page by request */ break;
     case SR_KEYBOARD: set->keyboard_us = !set->keyboard_us; break;
     case SR_HIGH_REFRESH: set->high_refresh = !set->high_refresh; break;
     case SR_OTHER_PROGRAMS: set->other_programs = !set->other_programs; break;
@@ -3375,17 +3493,52 @@ static void game_menu_open(Pc5Ui *ui, const char *id)
     go(ui, S_GAME_MENU);
 }
 
+/* Makes the game's home screen tile: its own app (pc5_tile.h) that runs
+ * the game from PC5's installed folder when PC5 finds that folder,
+ * otherwise a forwarder that starts PC5 with the game. 1 = its own app
+ * (folder_out is PC5's folder), 2 = forwarder, 0 = not made (error set).
+ * tile_out is set when it is made. */
+static int home_make(Pc5Ui *ui, const Pc5Game *game, char tile_out[PC5_HOME_ID],
+                     char folder_out[PC5_PATH], char *error, size_t size)
+{
+    Pc5UpgradeConfig find = { ui->platform.http, ui->app, ui->root, ui->config.drives, ui->config.user,
+                              ui->platform.log, ui->platform.context };
+    char folder[PC5_PATH] = "", other[PC5_PATH] = "";
+    int found = ui->app[0] ? pc5_upgrade_find(&find, folder, sizeof(folder), other, sizeof(other)) : -1;
+
+    if (!found) {
+        Pc5TileMake make = { ui->config.tiles_root, folder, ui->root, game->id, game->prefix, game->title,
+                             ui->config.user };
+        int made = pc5_tile_make(&make, tile_out, error, size);
+        say(ui, "PC5 home tile app id=%s runtime=%s made=%d tile=%s%s%s", game->id, folder, made, tile_out,
+            error[0] ? " why=" : "", error);
+        if (made != PC5_TILE_MADE) return 0;
+        pc5_copy(folder_out, PC5_PATH, folder);
+        return 1;
+    }
+    say(ui, "PC5 home tile forwarder id=%s: PC5's folder %s", game->id, found == -2 ? "is there twice" : "not found");
+    if (pc5_home_add(ui->config.tiles_root, ui->config.tile_template, ui->root, game->id, game->prefix, game->title,
+                     tile_out, error, size)) {
+        say(ui, "PC5 problem home tile %s: %s", game->id, error);
+        return 0;
+    }
+    say(ui, "PC5 home tile added id=%s tile=%s", game->id, tile_out);
+    folder_out[0] = 0;
+    return 2;
+}
+
 /* The game's home screen tile: made, or taken away when it has one. */
 static void home_toggle(Pc5Ui *ui, const Pc5Game *game)
 {
-    char error[PC5_ERROR] = "", body[1600];
+    char error[PC5_ERROR] = "", body[1600], folder[PC5_PATH] = "";
+    int made;
 
     if (!ui->config.tiles_root || !ui->config.tile_template) {
         message(ui, 0, T("Home screen tiles aren't available"), T("This copy of PC5 has no tile program."), S_GAME_MENU);
         return;
     }
     if (ui->tile[0]) {
-        int removed = pc5_home_remove(ui->config.tiles_root, game->id);
+        int removed = pc5_home_remove(ui->config.tiles_root, game->id, ui->config.user, ui->app);
         say(ui, "PC5 home tile removed id=%s tile=%s count=%d", game->id, ui->tile, removed);
         if (removed < 0) {
             pc5_tf(body, sizeof(body), "PC5 can't delete its folder, %s/%s.", ui->config.tiles_root, ui->tile);
@@ -3397,44 +3550,49 @@ static void home_toggle(Pc5Ui *ui, const Pc5Game *game)
                 T("The tile's folder is deleted. If the tile is still on the home screen, delete it there."), S_GAME_MENU);
         return;
     }
-    /* An app of its own (pc5_tile.h) that runs the game from PC5's installed folder, when
-     * PC5 finds that folder; otherwise a forwarder that starts PC5 with the game. */
-    {
-        Pc5UpgradeConfig find = { ui->platform.http, ui->app, ui->root, ui->config.drives, ui->config.user,
-                                  ui->platform.log, ui->platform.context };
-        char folder[PC5_PATH] = "", other[PC5_PATH] = "";
-        int found = ui->app[0] ? pc5_upgrade_find(&find, folder, sizeof(folder), other, sizeof(other)) : -1;
-        if (!found) {
-            Pc5TileMake make = { ui->config.tiles_root, folder, ui->root, game->id, game->prefix, game->title,
-                                 ui->config.user };
-            int made = pc5_tile_make(&make, ui->tile, error, sizeof(error));
-            say(ui, "PC5 home tile app id=%s runtime=%s made=%d tile=%s%s%s", game->id, folder, made, ui->tile,
-                error[0] ? " why=" : "", error);
-            if (made != PC5_TILE_MADE) {
-                message(ui, 0, T("The tile wasn't made"), error, S_GAME_MENU);
-                return;
-            }
-            pc5_tf(body, sizeof(body),
-                     "Its tile, %s, appears on the home screen once you close PC5 and ShadowMountPlus finds it in %s. "
-                     "It is the game's own app: it starts the game straight away, and leaving the game goes back to "
-                     "the home screen. It runs from PC5's folder, %s: keep PC5 there.", ui->tile,
-                     ui->config.tiles_root, folder);
-            message(ui, 1, T("Added to the home screen"), body, S_GAME_MENU);
-            return;
-        }
-        say(ui, "PC5 home tile forwarder id=%s: PC5's folder %s", game->id, found == -2 ? "is there twice" : "not found");
-    }
-    if (pc5_home_add(ui->config.tiles_root, ui->config.tile_template, ui->root, game->id, game->prefix, game->title,
-                     ui->tile, error, sizeof(error))) {
-        say(ui, "PC5 problem home tile %s: %s", game->id, error);
+    made = home_make(ui, game, ui->tile, folder, error, sizeof(error));
+    if (made == 1) {
+        pc5_tf(body, sizeof(body),
+                 "Its tile, %s, appears on the home screen once you close PC5 and ShadowMountPlus finds it in %s. "
+                 "It is the game's own app: it starts the game straight away, and leaving the game goes back to "
+                 "the home screen. It runs from PC5's folder, %s: keep PC5 there.", ui->tile,
+                 ui->config.tiles_root, folder);
+        message(ui, 1, T("Added to the home screen"), body, S_GAME_MENU);
+    } else if (made == 2) {
+        pc5_tf(body, sizeof(body),
+                 "Its tile, %s, appears on the home screen once ShadowMountPlus finds it in %s. It starts the game "
+                 "straight away, and leaving the game goes back to the home screen.", ui->tile, ui->config.tiles_root);
+        message(ui, 1, T("Added to the home screen"), body, S_GAME_MENU);
+    } else
         message(ui, 0, T("The tile wasn't made"), error, S_GAME_MENU);
+}
+
+/* A game just installed gets its home screen tile at once, made as in the
+ * game menu's toggle, so each game is its own app on the home screen. A
+ * game that already has a tile keeps it. Best-effort: a tile that cannot
+ * be made is only logged, the install stands. tile_out, when given, gets
+ * its title ID, or "" when none was made. */
+static void home_tile_auto(Pc5Ui *ui, const char *id, char tile_out[PC5_HOME_ID])
+{
+    char error[PC5_ERROR] = "", folder[PC5_PATH] = "", tile[PC5_HOME_ID] = "";
+    const Pc5Game *game;
+    int gi;
+
+    if (tile_out) tile_out[0] = 0;
+    if (!ui->config.tiles_root || !ui->config.tile_template) return;
+    if (pc5_home_find(ui->config.tiles_root, id, tile) > 0) {
+        if (tile_out) pc5_copy(tile_out, PC5_HOME_ID, tile);
         return;
     }
-    say(ui, "PC5 home tile added id=%s tile=%s", game->id, ui->tile);
-    pc5_tf(body, sizeof(body),
-             "Its tile, %s, appears on the home screen once ShadowMountPlus finds it in %s. It starts the game "
-             "straight away, and leaving the game goes back to the home screen.", ui->tile, ui->config.tiles_root);
-    message(ui, 1, T("Added to the home screen"), body, S_GAME_MENU);
+    gi = pc5_library_find(&ui->library, id);
+    if (gi < 0) return;
+    game = &ui->library.games[gi];
+    if (!game->pc5) return;
+    if (home_make(ui, game, tile, folder, error, sizeof(error))) {
+        say(ui, "PC5 home tile auto id=%s tile=%s", id, tile);
+        if (tile_out) pc5_copy(tile_out, PC5_HOME_ID, tile);
+    } else
+        say(ui, "PC5 home tile auto id=%s not made: %s", id, error);
 }
 
 static void files_open(Pc5Ui *ui, int game);
@@ -3473,10 +3631,11 @@ static int can_upgrade(const Pc5Ui *ui)
     return ui->config.drives && ui->platform.http.download && ui->app[0];
 }
 
-/* A newer PC5 to offer: Settings › System's Update now, and the question when PC5 opens. */
+/* A newer PC5 to offer: Settings › System's Update now, and the question when PC5 opens.
+ * PC5 modified: never offered while the checks are off, even from an earlier answer kept in memory. */
 static int offer_update(const Pc5Ui *ui)
 {
-    return can_upgrade(ui) && ui->update.last.state == PC5_UPDATE_AVAILABLE;
+    return can_upgrade(ui) && ui->settings.check_updates && ui->update.last.state == PC5_UPDATE_AVAILABLE;
 }
 
 /* Where that row is on the System page now (0 when it isn't there). */
@@ -3915,7 +4074,7 @@ static void tab_move(Pc5Ui *ui, int by)
     int shown = ui->screen == S_SETTINGS ? (ui->tab == TAB_INSTALL ? TAB_INSTALL : TAB_SETTINGS) : ui->tab;
     int next = (shown + by + TABS) % TABS;
     /* The Compatibility tab hidden (Settings › Game maintenance): passed over. */
-    if (next == TAB_COMPATIBILITY && !ui->settings.compatibility_tab) next = (next + by + TABS) % TABS;
+    if (next == TAB_COMPATIBILITY) next = (next + by + TABS) % TABS; /* off the main page by request */
     ui->tab = next;
     ui->focus = 0;
     ui->dirty = 1;
@@ -5568,7 +5727,14 @@ int pc5_ui_update(Pc5Ui *ui, const Pc5Input *input, uint64_t now_ms)
             else { ui->tab = TAB_HOME; go(ui, S_LIBRARY); }
         } else if (k & accept) {
             switch (row) {
-            case SR_INSTALL: memset(ui->ticked, 0, sizeof(ui->ticked)); ui->update_for = 0; go(ui, S_SCAN); break;
+            case SR_INSTALL:
+                /* PC5 modified: walk the drive oneself; only the chosen folder is read. */
+                memset(ui->ticked, 0, sizeof(ui->ticked));
+                ui->update_for = 0;
+                ui->install_only = 0;
+                browse_open(ui);
+                go(ui, S_SOURCES);
+                break;
             case SR_UNINSTALL:
                 ui->menu = ui->selected;
                 ui->list_top = 0;
@@ -5736,10 +5902,43 @@ int pc5_ui_update(Pc5Ui *ui, const Pc5Input *input, uint64_t now_ms)
         ui->menu = 0;
         ui->list_top = 0;
         memset(ui->ticked, 0, sizeof(ui->ticked));
+        ui->browse = 0;   /* PC5 modified: the scan's list is not the folder browser */
         go(ui, S_SOURCES);
         break;
     case S_SOURCES:
         if (list_move(&ui->menu, ui->source_count, k)) ui->dirty = 1;
+        if (ui->browse) {
+            /* PC5 modified: walking the drive oneself. Cross enters the folder, Square
+             * chooses it as the game (only it is then read, S_READING), Circle goes up a
+             * level (and out, at the drive's top), Triangle the next drive, Options the
+             * scan of the drives as before. */
+            if (k & back) {
+                if (strcmp(ui->browse_dir, ui->browse_root)) {
+                    char *slash = strrchr(ui->browse_dir, '/');
+                    if (slash && slash != ui->browse_dir) *slash = 0;
+                    else pc5_copy(ui->browse_dir, sizeof(ui->browse_dir), ui->browse_root);
+                    browse_fill(ui);
+                } else {
+                    ui->browse = 0;
+                    settings_open(ui, PAGE_MAINTENANCE, ROW_INSTALL);
+                    break;
+                }
+                ui->dirty = 1;
+            } else if ((k & accept) && ui->source_count) {
+                pc5_copy(ui->browse_dir, sizeof(ui->browse_dir), ui->sources[ui->menu].path);
+                browse_fill(ui);
+                ui->dirty = 1;
+            } else if ((k & PC5_KEY_SQUARE) && ui->source_count) {
+                go(ui, S_READING);
+            } else if (k & PC5_KEY_TRIANGLE) {
+                browse_next_drive(ui);
+                ui->dirty = 1;
+            } else if (k & PC5_KEY_OPTIONS) {
+                ui->browse = 0;
+                go(ui, S_SCAN);
+            }
+            break;
+        }
         if (ui->update_for) {
             /* A newer copy of the game in launch_id: one folder, no ticks. */
             if (k & back) {
@@ -6460,7 +6659,7 @@ int pc5_ui_update(Pc5Ui *ui, const Pc5Input *input, uint64_t now_ms)
                     break;
                 }
                 /* Its home screen tile would start nothing now. */
-                ui->removing_tiles = ui->config.tiles_root ? pc5_home_remove(ui->config.tiles_root, id) : 0;
+                ui->removing_tiles = ui->config.tiles_root ? pc5_home_remove(ui->config.tiles_root, id, ui->config.user, ui->app) : 0;
                 if (ui->removing_tiles) say(ui, "PC5 home tile removed id=%s count=%d", id, ui->removing_tiles);
                 covers_clear(ui);
                 go(ui, S_REMOVING);
@@ -6884,9 +7083,9 @@ int pc5_ui_update(Pc5Ui *ui, const Pc5Input *input, uint64_t now_ms)
     /* the Library tab's covers, wherever they are in the library: two a frame */
     if (ui->screen == S_LIBRARY && ui->tab == TAB_LIBRARY) {
         int loaded = 0;
-        int l = ui->list_at, from = (ui->list_item[l] / GRID_COLUMNS - 1) * GRID_COLUMNS;
+        int l = ui->list_at, from = ui->list_item[l] - 9;
         if (from < 0) from = 0;
-        for (int n = from; n < ui->list_count[l] && n < from + 3 * GRID_COLUMNS && loaded < 2; n++) {
+        for (int n = from; n < ui->list_count[l] && n < from + 19 && loaded < 2; n++) {
                 int i = ui->lists[l][n];
                 if (!ui->covers[i].state) { cover_load(ui, i); loaded++; ui->dirty = 1; }
             }
@@ -6921,6 +7120,28 @@ int pc5_ui_update(Pc5Ui *ui, const Pc5Input *input, uint64_t now_ms)
         (ui->screen == S_UPGRADING && atomic_load(&ui->upgrade.step) != PC5_UPGRADE_DONE &&
          atomic_load(&ui->upgrade.step) != PC5_UPGRADE_DOWNLOADING && atomic_load(&ui->upgrade.step) != PC5_UPGRADE_UNPACKING))
         ui->dirty = 1;
+    /* The library carousel glides to the chosen game instead of jumping: an
+     * ease-out-back over a quarter of a second, a little overshoot as it
+     * settles, retargeted from wherever it is if the player keeps moving. */
+    if (ui->screen == S_LIBRARY && ui->tab == TAB_LIBRARY && ui->library.count) {
+        int l = ui->list_at, target = ui->list_item[l];
+        if (ui->list_count[l] && target >= 0 && target < ui->list_count[l]) {
+            if (!ui->carousel_init) {
+                ui->carousel_pos = ui->carousel_from = (float)target;
+                ui->carousel_for = target; ui->carousel_init = 1;
+            }
+            if (target != ui->carousel_for) {
+                ui->carousel_from = ui->carousel_pos; ui->carousel_for = target; ui->carousel_ms = ui->now;
+            }
+            float prog = ui->carousel_ms ? (float)(ui->now - ui->carousel_ms) / 260.0f : 1;
+            if (prog < 1) {
+                float back = prog - 1;
+                float ease = 1 + 2.70158f * back * back * back + 1.70158f * back * back;
+                ui->carousel_pos = ui->carousel_from + ((float)target - ui->carousel_from) * ease;
+                ui->dirty = 1;
+            } else ui->carousel_pos = (float)target;
+        }
+    }
     int dirty = ui->dirty;
     ui->dirty = 0;
     return dirty;
@@ -6945,6 +7166,28 @@ static const Pc5Image *glyph_icon(Pc5Ui *ui, Glyph glyph)
 static int button_glyph(Pc5Ui *ui, Pc5Canvas *c, Glyph glyph, int x, int y)
 {
     const float r = 16, cx = x + r, cy = y - 9;
+    /* The four face buttons in PlayStation's official colours, symbol in white:
+     * cross blue, circle red, square pink, triangle green. */
+    if (glyph == G_CROSS || glyph == G_CIRCLE || glyph == G_SQUARE || glyph == G_TRIANGLE) {
+        uint32_t disc = glyph == G_CROSS ? 0xff2e6de6u : glyph == G_CIRCLE ? 0xffe43a2cu :
+                        glyph == G_SQUARE ? 0xffe83e8cu : 0xff26a858u;
+        pc5_circle(c, cx, cy, r, disc);
+        pc5_round_rect(c, cx - 9, cy - 12, 18, 9, 4, 0x33ffffffu);
+        switch (glyph) {
+        case G_CROSS:
+            pc5_line(c, cx - 6, cy - 6, cx + 6, cy + 6, 2.6f, 0xffffffffu);
+            pc5_line(c, cx - 6, cy + 6, cx + 6, cy - 6, 2.6f, 0xffffffffu);
+            break;
+        case G_CIRCLE: pc5_ring(c, cx, cy, 7, 2.4f, 0xffffffffu); break;
+        case G_SQUARE: pc5_round_frame(c, cx - 6.5f, cy - 6.5f, 13, 13, 1.5f, 2.4f, 0xffffffffu); break;
+        default:
+            pc5_line(c, cx, cy - 7.5f, cx - 7, cy + 5, 2.4f, 0xffffffffu);
+            pc5_line(c, cx + 7, cy + 5, cx - 7, cy + 5, 2.4f, 0xffffffffu);
+            pc5_line(c, cx + 7, cy + 5, cx, cy - 7.5f, 2.4f, 0xffffffffu);
+            break;
+        }
+        return (int)(2 * r);
+    }
     const Pc5Image *icon = glyph_icon(ui, glyph);
 
     /* PC5's own picture of the button, at its height (32, or 30 for the long ones) */
@@ -6958,7 +7201,7 @@ static int button_glyph(Pc5Ui *ui, Pc5Canvas *c, Glyph glyph, int x, int y)
         const char *text = glyph == G_OPTIONS ? "OPTIONS" : glyph == G_L1 ? "L1" : glyph == G_R1 ? "R1" : glyph == G_R3 ? "R3" : glyph == G_L2 ? "L2" : glyph == G_R2 ? "R2" : "L2 R2";
         int tw = pc5_text_width(&ui->fonts, PC5_FACE_BUTTON, text), w = tw + 24;
         /* white with dark letters, as PC5's pictures of the buttons */
-        pc5_round_rect(c, x, cy - 15, w, 30, 15, 0xf2ffffffu);
+        pc5_round_rect(c, x, cy - 15, w, 30, 15, 0xf2f6ead2u);
         pc5_text(c, &ui->fonts, PC5_FACE_BUTTON, x + w / 2, (int)cy + 6, 0xff15171cu, text, 0, 1);
         return w;
     }
@@ -6968,7 +7211,7 @@ static int button_glyph(Pc5Ui *ui, Pc5Canvas *c, Glyph glyph, int x, int y)
     }
     /* a white button with its symbol dark on it */
     const uint32_t ink = 0xff15171cu;
-    pc5_circle(c, cx, cy, r, 0xf2ffffffu);
+    pc5_circle(c, cx, cy, r, 0xf2f6ead2u);
     switch (glyph) {
     case G_UP_PAD:
         pc5_line(c, cx, cy + 7, cx, cy - 7, 2, ink);
@@ -7022,6 +7265,27 @@ static void hints(Pc5Ui *ui, Pc5Canvas *c, int x, int y, const Hint *list, int c
     }
 }
 
+/* Like hints(), but every hint keeps its own fixed slot: when a label changes
+ * (Choose/Change on the chosen row), the following buttons do not move. */
+static void hints_fixed(Pc5Ui *ui, Pc5Canvas *c, int x, int y, const Hint *list, int count, int slot)
+{
+    for (int i = 0; i < count; i++) {
+        int hx = x + i * slot;
+        hx += button_glyph(ui, c, list[i].glyph, hx, y) + 12;
+        (void)pc5_text(c, &ui->fonts, PC5_FACE_BODY, hx, y, C_DIM, list[i].label, 0, 0);
+    }
+}
+
+/* Hints in the small face, on one line: for a row of many buttons that must
+ * fit a window's own width instead of spilling under the dock. */
+static void hints_small(Pc5Ui *ui, Pc5Canvas *c, int x, int y, const Hint *list, int count)
+{
+    for (int i = 0; i < count; i++) {
+        x += button_glyph(ui, c, list[i].glyph, x, y) + 12;
+        x += pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x, y, C_DIM, list[i].label, 0, 0) + 40;
+    }
+}
+
 static void spinner(Pc5Canvas *c, float cx, float cy, float r, uint64_t now, uint32_t color)
 {
     float a = (float)(now % 1100) / 1100.0f * 6.2831853f;
@@ -7036,10 +7300,14 @@ static void dim(Pc5Canvas *c, int alpha)
 
 static void panel(Pc5Canvas *c, float x, float y, float w, float h)
 {
-    pc5_shadow(c, x, y, w, h, 28, 44, 0x90000000u);
-    pc5_shadow(c, x, y, w, h, 28, 18, 0x264d7cffu);
-    pc5_round_rect(c, x, y, w, h, 28, 0xf2121620u);
-    pc5_round_frame(c, x, y, w, h, 28, 1.5f, 0x47ffffffu);
+    /* The bubble window used everywhere: deep corners, a glossy sheen over
+     * the top, a gold edge and a faint inner light line. */
+    pc5_shadow(c, x, y, w, h, 36, 44, 0x90000000u);
+    pc5_shadow(c, x, y, w, h, 36, 18, 0x26e7b952u);
+    pc5_round_rect(c, x, y, w, h, 36, 0xf21d2749u);
+    pc5_round_rect(c, x + 8, y + 8, w - 16, h * 0.40f, 28, 0x1cffffffu);
+    pc5_round_frame(c, x, y, w, h, 36, 1.5f, 0x59e7b952u);
+    pc5_round_frame(c, x + 10, y + 10, w - 20, h - 20, 28, 1, 0x18ffffffu);
 }
 
 static void wordmark(Pc5Ui *ui, Pc5Canvas *c, int x, int y)
@@ -7051,7 +7319,7 @@ static void progress_bar(Pc5Canvas *c, float x, float y, float w, double fractio
 {
     if (fraction < 0) fraction = 0;
     if (fraction > 1) fraction = 1;
-    pc5_round_rect(c, x, y, w, 12, 6, 0xff262b35u);
+    pc5_round_rect(c, x, y, w, 12, 6, 0xff333f6bu);
     if (fraction > 0) pc5_round_rect(c, x, y, (float)(w * fraction < 12 ? 12 : w * fraction), 12, 6, color);
 }
 
@@ -7129,6 +7397,7 @@ static void backdrop_rows(Pc5Ui *ui, Pc5Canvas *c, int index, void *arg)
     }
 }
 
+
 /* The background with the glow in its current colour (PC5's own backdrop, made again only
  * when the colour moves and it shows), or the chosen game's background faded in from what was
  * there. */
@@ -7137,11 +7406,13 @@ static void backdrop(Pc5Ui *ui, Pc5Canvas *c)
     uint32_t glow = pc5_rgba((int)ui->glow[0], (int)ui->glow[1], (int)ui->glow[2], 255);
     BackdropPlan plan;
 
-    if (!ui->backdrop || !ui->composed || c->w != W || c->h != H) { pc5_clear(c, 0xff07080au); return; }
+    if (!ui->backdrop || !ui->composed || c->w != W || c->h != H) { pc5_clear(c, 0xff0d1226u); return; }
     uint64_t since = ui->now - ui->bg_fade_at;
     int fading = since < BG_FADE_MS;
-    plan.to = ui->bg_has ? ui->bg : ui->composed;
-    plan.from = fading && ui->bg_old_has ? ui->bg_old : fading ? ui->composed : plan.to;
+    /* One fixed wallpaper for every game: per-game background pictures are no
+     * longer shown anywhere (a game video preview below still takes over). */
+    plan.to = ui->composed;
+    plan.from = ui->composed;
     plan.a = fading ? (uint32_t)(since * 256 / BG_FADE_MS) : 256;
     plan.b = 256 - plan.a;
     if (ui->video.have && ui->video.front) {
@@ -7230,7 +7501,7 @@ static int spaced_caps(Pc5Ui *ui, Pc5Canvas *c, Pc5Face face, int x, int y, uint
 /* ---- drawing: Home, Games and Library ----------------------------------------------------- */
 
 #define C_BLUE 0xff4d7cffu
-#define C_GLASS 0xf7121620u
+#define C_GLASS 0xf0161e2au
 
 /* text in capitals with letter spacing, from x (left), on one line; its width */
 static int caps_left(Pc5Ui *ui, Pc5Canvas *c, Pc5Face face, int x, int y, uint32_t color, const char *text, int spacing)
@@ -7246,18 +7517,20 @@ static int pill(Pc5Ui *ui, Pc5Canvas *c, int x, int y, int h, const char *text, 
     int tw = pc5_text_width(&ui->fonts, PC5_FACE_SMALL, text), w = tw + 44;
     if (filled < 0) {
         /* a chip: a rounded box, as Home's settings show */
-        pc5_round_rect(c, x, y, w, h, 12, 0x73080a10u);
+        pc5_round_rect(c, x, y, w, h, 12, 0x731c2748u);
+        pc5_round_rect(c, x + 3, y + 3, w - 6, h * 0.42f, 6, 0x1effffffu);
         pc5_round_frame(c, x, y, w, h, 12, 1.5f, 0x4dffffffu);
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x + 22, y + h / 2 + 9, 0xf2ffffffu, text, 0, 0);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x + 22, y + h / 2 + 9, 0xf2f6ead2u, text, 0, 0);
         return w;
     }
     if (filled) {
-        pc5_round_rect(c, x, y, w, h, h / 2.0f, 0xf2ffffffu);
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x + 22, y + h / 2 + 9, 0xff111318u, text, 0, 0);
+        pc5_round_rect(c, x, y, w, h, h / 2.0f, 0xf2f6ead2u);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x + 22, y + h / 2 + 9, 0xff1d2749u, text, 0, 0);
     } else {
-        pc5_round_rect(c, x, y, w, h, h / 2.0f, 0x66080a10u);
+        pc5_round_rect(c, x, y, w, h, h / 2.0f, 0x661c2748u);
+        pc5_round_rect(c, x + 3, y + 3, w - 6, h * 0.42f, h * 0.21f, 0x1effffffu);
         pc5_round_frame(c, x, y, w, h, h / 2.0f, 1.5f, 0x59ffffffu);
-        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x + 22, y + h / 2 + 9, 0xf2ffffffu, text, 0, 0);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, x + 22, y + h / 2 + 9, 0xf2f6ead2u, text, 0, 0);
     }
     return w;
 }
@@ -7273,34 +7546,13 @@ static int tab_shown(const Pc5Ui *ui)
 /* The top: PC5's logo, the tabs, the controller and the clock. */
 static void top_bar(Pc5Ui *ui, Pc5Canvas *c)
 {
-    int chosen = tab_shown(ui), x;
+    /* Wii-style header everywhere: PC5 mark top-left, a big clock top-right.
+     * The categories live in the bottom dock (wii_dock), drawn by each screen. */
     if (ui->art_logo.px) {
         float h = 44, w = (float)ui->art_logo.w * h / (float)ui->art_logo.h;
         pc5_draw_image(c, &ui->art_logo, MARGIN - 6, 49, w, h, 256);
-        x = MARGIN - 6 + (int)w + 30;
-    } else {
-        x = MARGIN + rtl_wordmark(c, &ui->fonts, PC5_FACE_HEAD, MARGIN, 86, C_TEXT, C_ACCENT) + 34;
-    }
-    pc5_line(c, x, 46, x, 96, 1.5f, 0x55ffffffu);
-    x += 36;
-    for (int i = 0; i < TABS; i++) {
-        if (i == TAB_COMPATIBILITY && !ui->settings.compatibility_tab) continue;
-        const char *name = T(tab_names[i]);
-        int tw = pc5_text_width(&ui->fonts, PC5_FACE_LABEL, name), w = tw + 70;
-        if (i == chosen) {
-            pc5_shadow(c, x, 42, w, 58, 29, 18, 0x704d7cffu);
-            pc5_round_rect(c, x, 42, w, 58, 29, 0x592a3f8cu);
-            pc5_round_frame(c, x, 42, w, 58, 29, 2.5f, 0xff8fb0ffu);
-        }
-        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, x + 35, 81, i == chosen ? C_TEXT : 0xe6e3e7efu, name, 0, 0);
-        x += w + 8;
-    }
-    int cw = ui->clock[0] ? pc5_text_width(&ui->fonts, PC5_FACE_LABEL, ui->clock) : 0;
-    if (ui->clock[0]) pc5_text(c, &ui->fonts, PC5_FACE_LABEL, W - MARGIN, 82, C_TEXT, ui->clock, 0, 2);
-    if (ui->art_controller.px) {
-        float h = 36, w = (float)ui->art_controller.w * h / (float)ui->art_controller.h;
-        pc5_draw_image(c, &ui->art_controller, W - MARGIN - cw - 28 - w, 53, w, h, 256);
-    }
+    } else (void)rtl_wordmark(c, &ui->fonts, PC5_FACE_HEAD, MARGIN, 86, C_TEXT, C_ACCENT);
+    if (ui->clock[0]) pc5_text(c, &ui->fonts, PC5_FACE_TITLE, W - MARGIN, 152, C_TEXT, ui->clock, 0, 2);
 }
 
 /* Hints from the right edge leftwards (so they end at W - MARGIN). */
@@ -7318,21 +7570,22 @@ static void cover_at(Pc5Ui *ui, Pc5Canvas *c, int index, float x, float y, float
 {
     const Cover *cover = &ui->covers[index];
     if (chosen) {
-        pc5_shadow(c, x - 6, y - 6, w + 12, h + 12, 20, 34, 0xb04d7cffu);
+        pc5_shadow(c, x - 6, y - 6, w + 12, h + 12, 20, 34, 0x802ec4b6u);
     }
     if (cover->state && cover->picture.levels) {
         pc5_draw_card(c, &cover->picture, x, y + h, w, h, h, 14, chosen ? 256 : 214, 256, chosen ? 70 : 34, 0.2f,
-                      chosen ? 48 : 30);
+                      chosen ? 120 : 70);
     } else {
         /* none yet: PC5's own cover with the game's name on it */
         if (ui->art_cover.px) pc5_draw_image(c, &ui->art_cover, x, y, w, h, chosen ? 256 : 220);
-        else pc5_round_rect(c, x, y, w, h, 14, 0xff1c2028u);
+        else pc5_round_rect(c, x, y, w, h, 14, 0xff252f57u);
         const char *name = ui->library.games[index].title;
         int lines = pc5_text_lines(&ui->fonts, PC5_FACE_LABEL, (int)w - 28, name) > 1 ? 2 : 1;
         pc5_text_wrap(c, &ui->fonts, PC5_FACE_LABEL, (int)x + 14, (int)(y + h - 34 - (lines - 1) * 36), (int)w - 28,
                       2, 36, C_TEXT, name, 1);
     }
-    if (chosen) pc5_round_frame(c, x - 6, y - 6, w + 12, h + 12, 20, 4, 0xff7da2ffu);
+    if (chosen) pc5_round_frame(c, x - 6, y - 6, w + 12, h + 12, 20, 4, 0xffe7b952u);
+    if (chosen) pc5_round_frame(c, x - 11, y - 11, w + 22, h + 22, 24, 1.5f, 0x80e7b952u);
     else pc5_round_frame(c, x, y, w, h, 14, 1, 0x26ffffffu);
     /* a favourite's mark, in its top right corner */
     if (ui->favourite[index]) {
@@ -7341,9 +7594,9 @@ static void cover_at(Pc5Ui *ui, Pc5Canvas *c, int index, float x, float y, float
             pc5_draw_image(c, star, x + w - 10 - star->w, y + 10, star->w, star->h, 256);
         } else {
             float cx = x + w - 22, cy = y + 22;
-            pc5_circle(c, cx, cy, 13, 0xe64d7cffu);
-            pc5_ring(c, cx, cy, 13, 1.5f, 0xffffffffu);
-            pc5_circle(c, cx, cy, 4.5f, 0xffffffffu);
+            pc5_circle(c, cx, cy, 13, 0xe6e7b952u);
+            pc5_ring(c, cx, cy, 13, 1.5f, 0xfff6ead2u);
+            pc5_circle(c, cx, cy, 4.5f, 0xfff6ead2u);
         }
     }
 }
@@ -7379,55 +7632,61 @@ static void hero(Pc5Ui *ui, Pc5Canvas *c)
     int ready = ui->hero_for == ui->selected;
     const Pc5Controls *k = &ui->hero_controls;
     char tags[200];
+    /* Playden-style home: the game's box art as a portrait cover on the left,
+     * its name and information in a column on the right of it. */
+    int hx = MARGIN + 286;
+    cover_at(ui, c, ui->selected, MARGIN, 190, 250, 375, 1);
 
     /* what it is: its genres, or what PC5 knows */
     pc5_copy(tags, sizeof(tags), ready && ui->hero.genres[0] ? ui->hero.genres : TX(game->detail));
-    caps_left(ui, c, PC5_FACE_SMALL, MARGIN, 196, 0xd9e6e9f0u, tags, 4);
+    caps_left(ui, c, PC5_FACE_SMALL, hx, 196, 0xd9f6ead2u, tags, 4);
     /* its name: the logo, fitted into 640 x 150, or the name in large letters */
     int below = 340;
     if (ready && ui->hero_logo.px) {
-        float bw = 640, bh = 150, w = bw, h = (float)ui->hero_logo.h * bw / (float)ui->hero_logo.w;
+        float bw = 620, bh = 118, w = bw, h = (float)ui->hero_logo.h * bw / (float)ui->hero_logo.w;
         if (h > bh) { h = bh; w = (float)ui->hero_logo.w * bh / (float)ui->hero_logo.h; }
-        pc5_draw_image(c, &ui->hero_logo, MARGIN, 220 + (bh - h), w, h, 256);
-        below = 220 + (int)bh + 44;
+        pc5_draw_image(c, &ui->hero_logo, hx, 208 + (bh - h), w, h, 256);
+        below = 208 + (int)bh + 36;
     } else {
-        int lines = pc5_text_lines(&ui->fonts, PC5_FACE_HERO, 1000, game->title) > 1 ? 2 : 1;
-        Pc5Face face = lines > 1 || pc5_text_width(&ui->fonts, PC5_FACE_HERO, game->title) > 1000 ? PC5_FACE_TITLE : PC5_FACE_HERO;
+        int lines = pc5_text_lines(&ui->fonts, PC5_FACE_HERO, 900, game->title) > 1 ? 2 : 1;
+        Pc5Face face = lines > 1 || pc5_text_width(&ui->fonts, PC5_FACE_HERO, game->title) > 900 ? PC5_FACE_TITLE : PC5_FACE_HERO;
         if (face == PC5_FACE_TITLE) {
-            pc5_text_wrap(c, &ui->fonts, face, MARGIN + 2, 286, 1000, 2, 62, 0x90000000u, game->title, 0);
-            pc5_text_wrap(c, &ui->fonts, face, MARGIN, 284, 1000, 2, 62, C_TEXT, game->title, 0);
+            pc5_text_wrap(c, &ui->fonts, face, hx + 2, 286, 900, 2, 62, 0x90000000u, game->title, 0);
+            pc5_text_wrap(c, &ui->fonts, face, hx, 284, 900, 2, 62, C_TEXT, game->title, 0);
         } else {
-            pc5_text(c, &ui->fonts, face, MARGIN + 3, 323, 0x90000000u, game->title, 1000, 0);
-            pc5_text(c, &ui->fonts, face, MARGIN, 320, C_TEXT, game->title, 1000, 0);
+            pc5_text(c, &ui->fonts, face, hx + 3, 323, 0x90000000u, game->title, 900, 0);
+            pc5_text(c, &ui->fonts, face, hx, 320, C_TEXT, game->title, 900, 0);
         }
         below = 384;
     }
     /* a line about it, or why it can't start */
     if (!game->playable)
-        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, MARGIN, below, 860, 2, 38, C_WARN, TX(game->problem), 0);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, hx, below, 900, 2, 38, C_WARN, TX(game->problem), 0);
     else if (ready && ui->hero.description[0])
-        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, MARGIN, below, 860, 2, 38, 0xf0eef1f6u, ui->hero.description, 0);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, hx, below, 900, 2, 38, 0xf0f6ead2u, ui->hero.description, 0);
     /* Play, and the game's menu */
-    int by = 436;
+    int by = below + ((!game->playable || (ready && ui->hero.description[0])) ? 88 : 24);
     /* as wide as its words need in a longer language, 300 at least */
     float bw = 100 + pc5_text_width(&ui->fonts, PC5_FACE_LABEL, T("Play Game")) + 44;
     if (bw < 300) bw = 300;
-    pc5_shadow(c, MARGIN, by, bw, 72, 36, 20, 0x40000000u);
-    pc5_round_rect(c, MARGIN, by, bw, 72, 36, game->playable ? 0xf5ffffffu : 0x99ffffffu);
-    float tx = MARGIN + 62, ty = by + 36;
+    pc5_shadow(c, hx, by, bw, 72, 36, 20, 0x40000000u);
+    pc5_round_rect(c, hx, by, bw, 72, 36, game->playable ? 0xf52ec4b6u : 0x99ffffffu);
+    if (game->playable) pc5_round_rect(c, hx + 8, by + 6, bw - 16, 30, 15, 0x33ffffffu);
+    float tx = (float)hx + 62, ty = (float)by + 36;
     for (int row = -12; row <= 12; row++) {
         float half = 12 - fabsf((float)row);
-        (pc5_line)(c, rtl_point(c, tx) - 10, ty + row, rtl_point(c, tx) - 10 + 20 * (1 - fabsf((float)row) / 12), ty + row, 1.2f, 0xff111318u);
+        (pc5_line)(c, rtl_point(c, tx) - 10, ty + row, rtl_point(c, tx) - 10 + 20 * (1 - fabsf((float)row) / 12), ty + row, 1.2f, 0xff1d2749u);
         (void)half;
     }
-    pc5_text(c, &ui->fonts, PC5_FACE_LABEL, MARGIN + 100, by + 46, 0xff111318u, T("Play Game"), 0, 0);
-    float mx = MARGIN + bw + 30 + 36;
-    pc5_round_rect(c, mx - 36, by, 72, 72, 36, 0x66080a10u);
+    pc5_text(c, &ui->fonts, PC5_FACE_LABEL, hx + 100, by + 46, 0xff1d2749u, T("Play Game"), 0, 0);
+    float mx = (float)hx + bw + 30 + 36;
+    pc5_round_rect(c, mx - 36, by, 72, 72, 36, 0x661c2748u);
+    pc5_circle(c, mx, by + 24, 20, 0x26ffffffu);
     pc5_ring(c, mx, by + 36, 35, 2, 0x99ffffffu);
     for (int d = -1; d <= 1; d++) pc5_circle(c, mx + d * 13, by + 36, 4, C_TEXT);
     /* its settings, in chips */
     char text[200];
-    int x = MARGIN, y = 530;
+    int x = hx, y = by + 92;
     const char *api = pc5_api_name((Pc5Api)game->api);
     x += pill(ui, c, x, y, 42, api, -1) + 12;
     /* TRANSLATORS: a chip under the game's name: 64-bit or 32-bit. Keep it short. */
@@ -7456,14 +7715,14 @@ static void cover_row(Pc5Ui *ui, Pc5Canvas *c)
     }
     float sx = MARGIN + ((float)ui->selected - ui->scroll) * step, sy = ROW_TOP + COVER_H - CHOSEN_H;
     /* its light on the floor under it: a soft glow */
-    pc5_shadow(c, sx + 30, ROW_TOP + COVER_H + 24, CHOSEN_W - 60, 2, 1, 46, 0x384d7cffu);
+    pc5_shadow(c, sx + 30, ROW_TOP + COVER_H + 24, CHOSEN_W - 60, 2, 1, 46, 0x382ec4b6u);
     cover_at(ui, c, ui->selected, sx, sy, CHOSEN_W, CHOSEN_H, 1);
     /* where it is: a dot a page of eight */
     int pages = (ui->library.count + 7) / 8, page = ui->selected / 8;
     if (pages > 1 && pages <= 24) {
         float dw = 34, gap = 14, total = pages * dw + (pages - 1) * gap, x = (W - total) / 2;
         for (int p = 0; p < pages; p++)
-            pc5_round_rect(c, x + p * (dw + gap), 958, dw, 4, 2, p == page ? 0xffffffffu : 0x4dffffffu);
+            pc5_round_rect(c, x + p * (dw + gap), 930, dw, 4, 2, p == page ? 0xfff6ead2u : 0x4dffffffu);
     }
 }
 
@@ -7506,18 +7765,18 @@ static void lists_make(Pc5Ui *ui)
     if (ui->list_at < 0 || ui->list_at >= LISTS) ui->list_at = LIST_ALL;
 }
 
-/* Library: the filters as pills, then the filter's games in a grid of covers with their
- * names, two rows and a bit showing. */
+/* Library: the filters as pills, then the filter's games in a carousel of portrait
+ * box covers, the chosen one largest in the centre with its name under it. */
+
 static void library_grid(Pc5Ui *ui, Pc5Canvas *c)
 {
-    const float cw = 208, ch = 312, gap_x = (W - 2 * MARGIN - GRID_COLUMNS * 208) / (GRID_COLUMNS - 1.0f), pitch = 384;
     int l = ui->list_at, n = ui->list_count[l], at = ui->list_item[l], x = MARGIN;
     for (int f = 0; f < LISTS; f++) {
         char text[160];
         snprintf(text, sizeof(text), "%s  %d", T(list_names[f]), ui->list_count[f]);
         if (f == l) {
             int w = pc5_text_width(&ui->fonts, PC5_FACE_SMALL, text) + 44;
-            pc5_shadow(c, x, 136, w, 44, 22, 14, 0x704d7cffu);
+            pc5_shadow(c, x, 136, w, 44, 22, 14, 0x702ec4b6u);
             pill(ui, c, x, 136, 44, text, 1);
             x += w + 12;
         } else {
@@ -7528,21 +7787,143 @@ static void library_grid(Pc5Ui *ui, Pc5Canvas *c)
         static const char *const empty[LISTS] = { N_("No games yet."), N_("Nothing played yet: games show here once you play them."),
                                                   N_("No favourites yet: press Square on a game to add it."),
                                                   N_("No game is played from a USB drive."), N_("Every game can start.") };
+        {
+            /* the empty filter's message in a glossy Wii bubble pill */
+            int tw = pc5_text_width(&ui->fonts, PC5_FACE_BODY, T(empty[l]));
+            float bw = tw + 88, bx = (W - bw) / 2;
+            pc5_shadow(c, bx, 488, bw, 68, 34, 22, 0x80000000u);
+            pc5_round_rect(c, bx, 484, bw, 68, 34, 0xcc1c2748u);
+            pc5_round_rect(c, bx + 6, 490, bw - 12, 30, 15, 0x2effffffu);
+            pc5_round_frame(c, bx, 484, bw, 68, 34, 1.5f, 0x66e7b952u);
+        }
         pc5_text(c, &ui->fonts, PC5_FACE_BODY, 960, 520, C_DIM, T(empty[l]), 0, 1);
         return;
     }
-    int row = at / GRID_COLUMNS, top = row > 0 ? row - 1 : 0;
-    for (int r = top; r < top + 3; r++)
-        for (int col = 0; col < GRID_COLUMNS; col++) {
-            int k = r * GRID_COLUMNS + col;
-            if (k >= n) break;
-            float gx = MARGIN + col * (cw + gap_x), gy = 214 + (r - top) * pitch;
-            if (gy > H - 120) continue;
-            int i = ui->lists[l][k];
-            cover_at(ui, c, i, gx, gy, cw, ch, k == at);
-            pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)(gx + cw / 2), (int)(gy + ch + 36), k == at ? C_TEXT : C_DIM,
-                     ui->library.games[i].title, (int)cw + 20, 1);
+    /* The carousel: portrait box covers across the middle, shrinking and
+     * sinking away from the centre, the chosen one largest and on top. */
+    {
+        /* Covers at their fractional place while the carousel glides: size and
+         * sinking follow the distance from the centre, so they slide and grow
+         * rather than jump from slot to slot. */
+        float pos = ui->carousel_init ? ui->carousel_pos : (float)at;
+        int nearest = (int)lroundf(pos), lo = (int)floorf(pos) - 4, hi = (int)ceilf(pos) + 4;
+        if (lo < 0) lo = 0;
+        if (hi > n - 1) hi = n - 1;
+        for (int k = lo; k <= hi; k++) {
+            float off = (float)k - pos, ao = fabsf(off);
+            if (ao > 4.6f) continue;
+            float w = 240 - ao * 24, h = w * 1.5f;
+            if (w < 70) w = 70;
+            float gx = W / 2.0f + off * 272 - w / 2, gy = 460 - h / 2 + ao * 20;
+            if (gx > W || gx + w < 0) continue;
+            cover_at(ui, c, ui->lists[l][k], gx, gy, (int)w, (int)h, k == nearest);
         }
+    }
+    {
+        const Pc5Game *game = &ui->library.games[ui->lists[l][at]];
+        pc5_text(c, &ui->fonts, PC5_FACE_HEAD, W / 2 + 2, 698, 0x90000000u, game->title, 1200, 1);
+        pc5_text(c, &ui->fonts, PC5_FACE_HEAD, W / 2, 696, C_TEXT, game->title, 1200, 1);
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, W / 2, 752, C_DIM, TX(game->detail), 1000, 1);
+    }
+    {
+        /* The chosen game's information and its Play button, under the carousel:
+         * the Library is where a game is played from, not the Home page. */
+        const Pc5Game *game = &ui->library.games[ui->lists[l][at]];
+        char bits[32], pad[160];
+        const char *chips[6];
+        int nchips = 0;
+        chips[nchips++] = pc5_api_name((Pc5Api)game->api);
+        pc5_tf(bits, sizeof(bits), "%d-bit", game->bits ? game->bits : 64);
+        chips[nchips++] = bits;
+        if (ui->hero_for == ui->selected) {
+            if (game->vulkan) chips[nchips++] = ui->hero_controls.resolution == 2 ? "2160p" : ui->hero_controls.resolution == 1 ? "1440p" : "1080p";
+            if (ui->hero_controls.frame_generation) chips[nchips++] = T("Frame gen");
+            pc5_tf(pad, sizeof(pad), "Controller: %s", T(pc5_pad_mode_name(ui->hero_controls.mode)));
+            chips[nchips++] = pad;
+        }
+        if (game->usb) chips[nchips++] = T("USB drive");
+        int total = 0;
+        for (int i = 0; i < nchips; i++) total += pc5_text_width(&ui->fonts, PC5_FACE_SMALL, chips[i]) + 44 + 12;
+        int cx = (W - (total - 12)) / 2;
+        for (int i = 0; i < nchips; i++) cx += pill(ui, c, cx, 792, 42, chips[i], -1) + 12;
+        float bw = 100 + pc5_text_width(&ui->fonts, PC5_FACE_LABEL, T("Play Game")) + 44;
+        if (bw < 300) bw = 300;
+        float bx = (W - bw) / 2, by = 848;
+        pc5_shadow(c, bx, by, bw, 64, 32, 20, 0x40000000u);
+        pc5_round_rect(c, bx, by, bw, 64, 32, game->playable ? 0xf52ec4b6u : 0x99ffffffu);
+        if (game->playable) pc5_round_rect(c, bx + 8, by + 6, bw - 16, 27, 13, 0x33ffffffu);
+        int tw2 = pc5_text_width(&ui->fonts, PC5_FACE_LABEL, T("Play Game"));
+        float txc = bx + (bw - tw2) / 2 + 18;
+        for (int row = -11; row <= 11; row++)
+            (pc5_line)(c, rtl_point(c, txc - 34) - 9, by + 32 + row, rtl_point(c, txc - 34) - 9 + 18 * (1 - fabsf((float)row) / 11), by + 32 + row, 1.2f, 0xff1d2749u);
+        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)txc, (int)by + 42, 0xff1d2749u, T("Play Game"), 0, 0);
+    }
+}
+
+/* Wii-style header on Home/Library: PC5 mark top-left, a big clock top-right.
+ * The categories live in the bottom dock (wii_dock), so no top pills here. */
+static void wii_header(Pc5Ui *ui, Pc5Canvas *c)
+{
+    if (ui->art_logo.px) {
+        float h = 44, w = (float)ui->art_logo.w * h / (float)ui->art_logo.h;
+        pc5_draw_image(c, &ui->art_logo, MARGIN - 6, 49, w, h, 256);
+    } else (void)rtl_wordmark(c, &ui->fonts, PC5_FACE_HEAD, MARGIN, 86, C_TEXT, C_ACCENT);
+    if (ui->clock[0]) pc5_text(c, &ui->fonts, PC5_FACE_TITLE, W - MARGIN, 152, C_TEXT, ui->clock, 0, 2);
+}
+
+/* The Wii-style dock at the bottom centre: glossy round category buttons. Purely visual:
+ * L1/R1 still change tab, the chosen tab is the one lit. */
+static void wii_dock(Pc5Ui *ui, Pc5Canvas *c)
+{
+    int chosen = tab_shown(ui), vis[TABS], n = 0;
+    if (chosen == TAB_COMPATIBILITY) chosen = TAB_INSTALL; /* opened from Settings, light Install */
+    for (int i = 0; i < TABS; i++) {
+        if (i == TAB_COMPATIBILITY) continue; /* off the main page by request; kept in Settings */
+        vis[n++] = i;
+    }
+    /* Wide spacing (200 px per section, names up to 190 px) so even the long
+     * French names - Compatibilite above all - never touch their neighbours. */
+    float step = 200, cy = 994, r = 44;
+    float x0 = (W - (n - 1) * step) / 2;
+    for (int k = 0; k < n; k++) {
+        int i = vis[k], on = i == chosen;
+        float cx = x0 + k * step;
+        uint32_t ink = on ? 0xff2ec4b6u : C_DIM;
+        pc5_circle(c, cx, cy + 6, r, 0x66000000u);
+        pc5_circle(c, cx, cy, r, on ? 0x80334455u : 0x661c2432u);
+        pc5_round_rect(c, cx - 28, cy - 33, 56, 26, 13, 0x33ffffffu);
+        pc5_ring(c, cx, cy, r, on ? 3.5f : 2, on ? 0xffe7b952u : 0x4dffffffu);
+        switch (i) {
+        case TAB_HOME:
+            pc5_line(c, cx - 16, cy + 1, cx, cy - 17, 4.5f, ink);
+            pc5_line(c, cx, cy - 17, cx + 16, cy + 1, 4.5f, ink);
+            pc5_round_rect(c, cx - 12, cy + 1, 24, 17, 3, ink);
+            break;
+        case TAB_LIBRARY:
+            pc5_round_rect(c, cx - 19, cy - 19, 16, 16, 4, ink);
+            pc5_round_rect(c, cx + 3, cy - 19, 16, 16, 4, ink);
+            pc5_round_rect(c, cx - 19, cy + 3, 16, 16, 4, ink);
+            pc5_round_rect(c, cx + 3, cy + 3, 16, 16, 4, ink);
+            break;
+        case TAB_COMPATIBILITY:
+            pc5_line(c, cx - 15, cy + 1, cx - 4, cy + 12, 4.5f, ink);
+            pc5_line(c, cx - 4, cy + 12, cx + 16, cy - 13, 4.5f, ink);
+            break;
+        case TAB_INSTALL:
+            pc5_line(c, cx, cy - 19, cx, cy + 11, 4.5f, ink);
+            pc5_line(c, cx - 13, cy + 2, cx, cy + 15, 4.5f, ink);
+            pc5_line(c, cx, cy + 15, cx + 13, cy + 2, 4.5f, ink);
+            break;
+        default:
+            pc5_ring(c, cx, cy, 9, 4.5f, ink);
+            for (int a = 0; a < 8; a++) {
+                float t = a * 0.7853982f;
+                pc5_line(c, cx + cosf(t) * 13, cy + sinf(t) * 13, cx + cosf(t) * 20, cy + sinf(t) * 20, 4, ink);
+            }
+            break;
+        }
+        pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)cx, (int)cy + 70, on ? C_TEXT : C_DIM, T(tab_names[i]), 190, 1);
+    }
 }
 
 static void library_screen(Pc5Ui *ui, Pc5Canvas *c)
@@ -7552,37 +7933,62 @@ static void library_screen(Pc5Ui *ui, Pc5Canvas *c)
         pc5_text(c, &ui->fonts, PC5_FACE_TITLE, MARGIN + 2, 1014, 0x90000000u, ui->library.games[ui->selected].title, 1100, 0);
         pc5_text(c, &ui->fonts, PC5_FACE_TITLE, MARGIN, 1012, C_TEXT, ui->library.games[ui->selected].title, 1100, 0);
         Hint list[] = { { G_UP_PAD, T("Back") }, { accept_glyph(ui), T("Play") } };
-        hints_right(ui, c, 1012, list, 2);
+        hints_right(ui, c, 196, list, 2);
         return;
     }
-    top_bar(ui, c);
-    if (!ui->library.count) {
+    wii_header(ui, c);
+    if (!ui->library.count || ui->tab == TAB_HOME) { /* Home is the welcome panel only */
         /* on a glass panel, so it reads over PC5's picture */
-        pc5_shadow(c, 360, 380, 1200, 270, 28, 30, 0x80000000u);
-        pc5_round_rect(c, 360, 380, 1200, 270, 28, 0xcc0b0f1au);
-        pc5_round_frame(c, 360, 380, 1200, 270, 28, 1.5f, 0x40ffffffu);
-        pc5_text(c, &ui->fonts, PC5_FACE_TITLE, 960, 470, C_TEXT, T("No games yet"), 0, 1);
-        pc5_text(c, &ui->fonts, PC5_FACE_BODY, 960, 540, 0xf0e3e7efu,
-                 T("Put a game's folder in PC5/INSTALL on a USB drive, then open Install \xe2\x80\xba Install games from USB."),
-                 0, 1);
-        pc5_text(c, &ui->fonts, PC5_FACE_BODY, 960, 590, 0xf0e3e7efu,
-                 T("Or send it from a phone or PC: Settings \xe2\x80\xba Network \xe2\x80\xba Web page or FTP server."), 0, 1);
+        pc5_shadow(c, 352, 388, 1216, 278, 70, 36, 0x80000000u);
+        pc5_round_rect(c, 360, 380, 1200, 270, 70, 0xcc1c2748u);
+        pc5_round_rect(c, 370, 390, 1180, 122, 60, 0x2effffffu);
+        pc5_round_frame(c, 360, 380, 1200, 270, 70, 2, 0x66e7b952u);
+        pc5_round_frame(c, 372, 392, 1176, 246, 60, 1.5f, 0x26ffffffu);
+        pc5_text(c, &ui->fonts, PC5_FACE_TITLE, 960, 448, C_TEXT, T("Add a game"), 0, 1);
+        /* Wrapped to the panel (1040 wide inside its 1200): at full width the long
+         * translations - French above all - spilled out of the frame on both sides.
+         * PC5 modified: the game's folder is chosen on the drive itself (the folder
+         * browser, S_SOURCES), nothing to put in PC5/INSTALL first; the USB logo at
+         * the left of its line says where the game comes from. */
+        const char *top = T("Install your games from your plugged-in USB drive.");
+        int top_width = pc5_text_width(&ui->fonts, PC5_FACE_BODY, top);
+        int icon = top_width <= 1040 - 56 - 18 ? 56 : 0, gap = icon ? 18 : 0;
+        if (icon) {
+            float cx = 960 - (icon + gap + top_width) / 2 + icon / 2.0f, cy = 496;
+
+            pc5_line(c, cx, cy - 16, cx, cy + 20, 3.5f, 0xff7c9cffu);
+            pc5_line(c, cx - 7, cy - 14, cx, cy - 22, 3.5f, 0xff7c9cffu);
+            pc5_line(c, cx, cy - 22, cx + 7, cy - 14, 3.5f, 0xff7c9cffu);
+            pc5_line(c, cx, cy - 2, cx + 13, cy - 2, 3.5f, 0xff7c9cffu);
+            pc5_line(c, cx + 13, cy - 2, cx + 13, cy - 13, 3.5f, 0xff7c9cffu);
+            pc5_circle(c, cx + 13, cy - 17, 4, 0xff7c9cffu);
+            pc5_line(c, cx, cy + 9, cx - 13, cy + 9, 3.5f, 0xff7c9cffu);
+            pc5_line(c, cx - 13, cy + 9, cx - 13, cy + 17, 3.5f, 0xff7c9cffu);
+            pc5_round_rect(c, cx - 17, cy + 16, 8, 8, 1, 0xff7c9cffu);
+        }
+        int wrapped = pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, 960 - 1040 / 2 + icon + gap, 506, 1040 - icon - gap, 2, 38, 0xf0f6ead2u,
+                                    top, 1);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, 960 - 1040 / 2, 506 + wrapped * 38 + 12, 1040, 2, 38,
+                      0xf0f6ead2u, T("Or send it from a phone or PC: Settings \xe2\x80\xba Network \xe2\x80\xba Web page or FTP server."), 1);
         Hint list[] = { { G_L1R1, T("Tabs") }, { G_OPTIONS, T("Settings") } };
-        hints_right(ui, c, 1012, list, 2);
+        wii_dock(ui, c);
+        hints_right(ui, c, 196, list, 2);
         return;
     }
     if (ui->tab == TAB_LIBRARY) {
         dim(c, 160);
-        top_bar(ui, c);
+        wii_header(ui, c);
         library_grid(ui, c);
         Hint list[] = { { G_L2R2, T("Filter") }, { accept_glyph(ui), T("Play") }, { G_TRIANGLE, T("Game options") }, { G_SQUARE, T("Favourite") } };
-        hints_right(ui, c, 1012, list, 4);
+        wii_dock(ui, c);
+        hints_right(ui, c, 196, list, 4);
         return;
     }
     hero(ui, c);
     cover_row(ui, c);
+    wii_dock(ui, c);
     Hint list[] = { { accept_glyph(ui), T("Play") }, { G_TRIANGLE, T("Game options") }, { G_SQUARE, T("Favourite") }, { G_OPTIONS, T("Settings") } };
-    hints_right(ui, c, 1012, list, 4);
+    hints_right(ui, c, 196, list, 4);
 }
 
 /* ---- drawing: the other screens ---------------------------------------------------------- */
@@ -7604,52 +8010,59 @@ static void busy_dialog(Pc5Ui *ui, Pc5Canvas *c, const char *title, const char *
 /* The drawer on the right: Settings and a game's menu. */
 static float drawer(Pc5Ui *ui, Pc5Canvas *c, const char *title)
 {
-    float x = W - 760;
+    float x = (W - 760) / 2;   /* centred: a visible margin on both sides */
     /* the page under the top bar, the tabs still showing */
     pc5_round_rect(c, 0, 0, W, H, 0, 0x8c000000u);
     top_bar(ui, c);
-    pc5_shadow(c, x - 24, 112, 760 + 48, H - 112 - 24, 28, 40, 0x90000000u);
-    pc5_round_rect(c, x - 24, 112, 760 + 48, H - 112 - 24, 28, C_GLASS);
-    pc5_round_frame(c, x - 24, 112, 760 + 48, H - 112 - 24, 28, 1.5f, 0x40ffffffu);
+    pc5_shadow(c, x - 24, 112, 760 + 48, 830, 44, 40, 0x90000000u);
+    pc5_round_rect(c, x - 24, 112, 760 + 48, 830, 44, C_GLASS);
+    pc5_round_rect(c, x - 16, 120, 760 + 32, 330, 36, 0x14ffffffu);
+    pc5_round_frame(c, x - 24, 112, 760 + 48, 830, 44, 1.5f, 0x66e7b952u);
+    pc5_round_frame(c, x - 14, 122, 760 + 28, 810, 36, 1, 0x1cffffffu);
     pc5_text(c, &ui->fonts, PC5_FACE_HEAD, (int)x + 64, 172, C_TEXT, title, 760 - 128, 0);
+    pc5_line(c, x + 64, 192, x + 184, 192, 3, 0xffe7b952u);
+    wii_dock(ui, c);
     return x;
 }
 
-/* A row of Settings or a game's menu, h high: its label and value, and what it does
- * (about) only on the chosen row, under its label, on two lines at most (the row is ROW_LINE
- * higher for its second: rows_pitch). */
+/* A row of Settings or a game's menu, h high: its label and value. The chosen row wears
+ * the selection bubble; its explanation (about) goes to a fixed capsule at the drawer's
+ * bottom, so no row ever moves when the selection moves. */
 enum { ROW_PITCH = 100, ROW_LINE = 30, ABOUT_WIDTH = 760 - 144 };
 static void drawer_row(Pc5Ui *ui, Pc5Canvas *c, float x, float y, float h, int chosen, const char *label,
                        const char *about, const char *value)
 {
     int value_w = value && value[0] ? pc5_text_width(&ui->fonts, PC5_FACE_LABEL, value) : 0;
     int two = chosen && about && about[0];
-    int lines = two && pc5_text_lines(&ui->fonts, PC5_FACE_SMALL, ABOUT_WIDTH, about) > 1 ? 2 : 1;
-    float base = h - (lines - 1) * ROW_LINE - 10, high = h - 10;
-    float label_y = two ? 0.42f * base + 8 : 0.5f * base + 12, about_y = 0.82f * base + 4;
-    float bar = high - 24 < 56 ? high - 24 : 56;
+    float high = h - 10;
+    float label_y = 0.5f * high + 12;
     if (chosen) {
-        pc5_round_rect(c, x + 36, y, 760 - 72, high, 16, C_ROW);
-        pc5_round_rect(c, x + 36, y + high / 2 - bar / 2, 5, bar, 2.5f, C_TEXT);
+        /* the selection bubble: frosted glass, a sheen on top, a soft shadow below, golden rim */
+        pc5_shadow(c, x + 36, y + 3, 760 - 72, high, high / 2, 12, 0x90000000u);
+        pc5_round_rect(c, x + 36, y, 760 - 72, high, high / 2, 0x33ffffffu);
+        pc5_round_rect(c, x + 42, y + 4, 760 - 84, high * 0.42f, high * 0.21f, 0x2effffffu);
+        pc5_round_frame(c, x + 36, y, 760 - 72, high, high / 2, 2, 0xffe7b952u);
     }
     pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)x + 72, (int)(y + label_y), C_TEXT, label, 600 - value_w, 0);
-    if (two)
-        pc5_text_wrap(c, &ui->fonts, PC5_FACE_SMALL, (int)x + 72, (int)(y + about_y), ABOUT_WIDTH, lines, ROW_LINE, C_DIM,
-                      about, 0);
+    if (two) {
+        /* the chosen row's explanation, always in the same capsule at the drawer's bottom */
+        pc5_round_rect(c, x + 36, 804, 760 - 72, 62, 16, 0x731c2748u);
+        pc5_round_frame(c, x + 36, 804, 760 - 72, 62, 16, 1.5f, 0x59e7b952u);
+        pc5_text_wrap(c, &ui->fonts, PC5_FACE_SMALL, (int)x + 72, 830, ABOUT_WIDTH, 2, ROW_LINE, C_DIM, about, 0);
+    }
     if (value_w)
         pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)x + 760 - 72, (int)(y + label_y), chosen ? C_TEXT : C_ACCENT, value, 0, 2);
 }
 
-/* Where a drawer's rows go, from top down to ROWS_BOTTOM, clear of the hints: ROW_PITCH apart,
- * closer when count rows and the chosen one's second line (extra) don't fit; *extra is the
- * room the chosen row takes beyond the pitch. */
-enum { ROWS_BOTTOM = 972 };
+/* Where a drawer's rows go, from top down to ROWS_BOTTOM (the capsule's top), clear of the
+ * hints: ROW_PITCH apart, closer only when count rows don't fit. *extra stays 0: fixed pitch. */
+enum { ROWS_BOTTOM = 796 };
 static float rows_pitch(Pc5Ui *ui, float top, int count, const char *chosen_about, float *extra)
 {
+    (void)ui; (void)chosen_about;   /* fixed pitch: rows never move when the selection moves */
     float pitch = ROW_PITCH;
-    *extra = chosen_about && chosen_about[0] && pc5_text_lines(&ui->fonts, PC5_FACE_SMALL, ABOUT_WIDTH, chosen_about) > 1
-                 ? ROW_LINE : 0;
-    if (count > 0 && top + pitch * count + *extra > ROWS_BOTTOM) pitch = (ROWS_BOTTOM - top - *extra) / (float)count;
+    *extra = 0;
+    if (count > 0 && top + pitch * count > ROWS_BOTTOM) pitch = (ROWS_BOTTOM - top) / (float)count;
     return pitch;
 }
 
@@ -7675,7 +8088,7 @@ static void settings_screen(Pc5Ui *ui, Pc5Canvas *c)
     Hint list[] = { { accept_glyph(ui), changes ? T("Change") : T("Choose") }, { back_glyph(ui), T("Back") }, { G_TRIANGLE, T("QR code") } };
     Pc5WebStatus web = { 0 };
     if (row == SR_WEB) pc5_web_status(&web);
-    hints(ui, c, (int)x + 64, 1012, list, row == SR_WEB && web.running ? 3 : 2);
+    hints_fixed(ui, c, (int)x + 64, 912, list, row == SR_WEB && web.running ? 3 : 2, row == SR_WEB && web.running ? 212 : 330);
 }
 
 /* A row of a game's menu: its label, what it does (text, which may be about) and its value. */
@@ -8168,20 +8581,30 @@ static void game_menu_screen(Pc5Ui *ui, Pc5Canvas *c, int chosen)
     int index = pc5_library_find(&ui->library, ui->launch_id), kind = ui_game_kind(ui), page = ui->game_page;
     if (index < 0) return;
     const Pc5Game *game = &ui->library.games[index];
-    float x = drawer(ui, c, page == GP_MAIN ? game->title : T(game_page_titles[page])), extra;
+    /* The game menu as a centred bubble, like the other windows: the cover on
+     * the left, the rows on the right, the waves alone behind it. */
+    float px = (W - 1300) / 2, py = 108, pw = 1300, ph = 822;
+    float x = px + pw - 56 - 760, extra;
+    backdrop(ui, c);
+    top_bar(ui, c);
+    panel(c, px, py, pw, ph);
+    pc5_text(c, &ui->fonts, PC5_FACE_HEAD, (int)px + 56, (int)py + 78, C_TEXT,
+             page == GP_MAIN ? game->title : T(game_page_titles[page]), (int)pw - 112, 0);
+    pc5_line(c, px + 56, py + 98, px + 176, py + 98, 3, 0xffe7b952u);
+    cover_at(ui, c, index, px + 56, py + 150, 330, 495, 1);
     char about[200];
     const char *label, *text, *value;
 
     GameRow rows[GAME_ROWS];
     int count = game_rows(&ui->controls, kind, page, rows);
-    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)x + 64, 210, C_DIM,
-             page != GP_MAIN ? game->title : game->playable ? TX(game->detail) : TX(game->problem), 760 - 128, 0);
+    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)px + 56, (int)py + 132, C_DIM,
+             page != GP_MAIN ? game->title : game->playable ? TX(game->detail) : TX(game->problem), 680, 0);
     text = "";
     if (chosen >= 0 && chosen < count) game_row_text(ui, game, kind, rows[chosen], about, sizeof(about), &label, &text, &value);
-    float pitch = rows_pitch(ui, 240, count, text, &extra);
+    float pitch = rows_pitch(ui, py + 150, count, text, &extra);
     for (int i = 0; i < count; i++) {
         game_row_text(ui, game, kind, rows[i], about, sizeof(about), &label, &text, &value);
-        drawer_row(ui, c, x, 240 + pitch * i + (i > chosen ? extra : 0), pitch + (i == chosen ? extra : 0), chosen == i,
+        drawer_row(ui, c, x, py + 150 + pitch * i + (i > chosen ? extra : 0), pitch + (i == chosen ? extra : 0), chosen == i,
                    label, text, value);
     }
     GameRow row = chosen >= 0 && chosen < count ? rows[chosen] : GR_PLAY;
@@ -8192,7 +8615,8 @@ static void game_menu_screen(Pc5Ui *ui, Pc5Canvas *c, int chosen)
     int has_about = setting_about(ui, row, about_lines) > 0;
     Hint list[] = { { accept_glyph(ui), changes ? T("Change") : T("Choose") }, { back_glyph(ui), T("Back") },
                     { G_SQUARE, has_about ? T("About") : T("Receive from phone") } };
-    hints(ui, c, (int)x + 64, 1012, list, phone_row_kind(row) >= 0 || has_about ? 3 : 2);
+    wii_dock(ui, c);
+    hints_fixed(ui, c, (int)x + 64, 912, list, phone_row_kind(row) >= 0 || has_about ? 3 : 2, phone_row_kind(row) >= 0 || has_about ? 212 : 330);
 }
 
 /* The About window of the game menu's chosen row, over the menu. */
@@ -8292,10 +8716,10 @@ static void buttons_screen(Pc5Ui *ui, Pc5Canvas *c)
                                          : row.kind == PR_SAVE_MAPPING ? T("Save") : row.kind == PR_USE_MAPPING ? T("Use")
                                          : T("Change") },
                     { G_SQUARE, T("Nothing") }, { back_glyph(ui), T("Back") } };
-    if (bindable) hints(ui, c, (int)x + 64, 1012, list, 3);
+    if (bindable) hints(ui, c, (int)x + 64, 912, list, 3);
     else {
         list[1] = list[2];
-        hints(ui, c, (int)x + 64, 1012, list, 2);
+        hints_fixed(ui, c, (int)x + 64, 912, list, 2, 330);
     }
 }
 
@@ -8434,7 +8858,7 @@ typedef void (*RowFn)(Pc5Ui *ui, Pc5Canvas *c, int index, float x, float y, floa
 static void list_panel(Pc5Ui *ui, Pc5Canvas *c, const char *title, int count, RowFn row, const char *empty_title,
                        const char *empty_body, const Hint *hint_list, int hint_count, float row_h)
 {
-    float w = 1180, h = 880, x = (W - w) / 2, y = (H - h) / 2;
+    float w = 1040, h = 800, x = (W - w) / 2, y = (H - h) / 2;
     int visible = (int)((h - 230) / row_h);
     char more[48] = "";
     int title_width = (int)w - 128;
@@ -8456,8 +8880,11 @@ static void list_panel(Pc5Ui *ui, Pc5Canvas *c, const char *title, int count, Ro
         for (int i = ui->list_top; i < count && i < ui->list_top + visible; i++) {
             float ry = y + 140 + (i - ui->list_top) * row_h;
             if (i == ui->menu) {
-                pc5_round_rect(c, x + 32, ry, w - 64, row_h - 8, 14, C_ROW);
-                pc5_round_rect(c, x + 32, ry + row_h / 2 - 26, 5, 44, 2.5f, C_TEXT);
+                /* the selection bubble, as in the drawers */
+                pc5_shadow(c, x + 32, ry + 3, w - 64, row_h - 8, (row_h - 8) / 2, 12, 0x90000000u);
+                pc5_round_rect(c, x + 32, ry, w - 64, row_h - 8, (row_h - 8) / 2, 0x33ffffffu);
+                pc5_round_rect(c, x + 38, ry + 4, w - 76, (row_h - 8) * 0.42f, (row_h - 8) * 0.21f, 0x2effffffu);
+                pc5_round_frame(c, x + 32, ry, w - 64, row_h - 8, (row_h - 8) / 2, 2, 0xffe7b952u);
             }
             row(ui, c, i, x + 64, ry, w - 128, i == ui->menu);
         }
@@ -8465,7 +8892,20 @@ static void list_panel(Pc5Ui *ui, Pc5Canvas *c, const char *title, int count, Ro
             pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)(x + w - 64), (int)y + 100, C_FAINT, more, 0, 2);
         }
     }
-    hints(ui, c, (int)x + 64, (int)(y + h - 44), hint_list, hint_count);
+    {
+        int total = 0;
+        for (int i = 0; i < hint_count; i++)
+            total += glyph_width(ui, hint_list[i].glyph) + 12 +
+                     pc5_text_width(&ui->fonts, PC5_FACE_BODY, hint_list[i].label) + (i + 1 < hint_count ? 40 : 0);
+        if (total <= (int)w - 128) {
+            hints(ui, c, (int)x + 64, (int)(y + h - 44), hint_list, hint_count);
+        } else {
+            int first = (hint_count + 1) / 2;
+            hints(ui, c, (int)x + 64, (int)(y + h - 84), hint_list, first);
+            hints(ui, c, (int)x + 64, (int)(y + h - 44), hint_list + first, hint_count - first);
+        }
+    }
+    wii_dock(ui, c);
 }
 
 static void tick_box(Pc5Canvas *c, float x, float y, int ticked)
@@ -8475,7 +8915,7 @@ static void tick_box(Pc5Canvas *c, float x, float y, int ticked)
         pc5_line(c, x + 8, y + 15, x + 13, y + 21, 3.2f, 0xff0b0d10u);
         pc5_line(c, x + 13, y + 21, x + 23, y + 9, 3.2f, 0xff0b0d10u);
     } else {
-        pc5_round_frame(c, x, y, 30, 30, 7, 2, 0xff4a505cu);
+        pc5_round_frame(c, x, y, 30, 30, 7, 2, 0xff46538au);
     }
 }
 
@@ -8558,7 +8998,7 @@ static void game_row(Pc5Ui *ui, Pc5Canvas *c, int i, float x, float y, float w, 
         const Pc5Saves *saves = &ui->saves[i - ui->library.count];
         char title[PC5_NAME + 16];
         (void)chosen;
-        pc5_round_frame(c, x, y + 8, 56, 84, 6, 2, 0xff3a404cu);
+        pc5_round_frame(c, x, y + 8, 56, 84, 6, 2, 0xff3d4a7au);
         /* TRANSLATORS: a month, short, in the day a game's saves were kept (Kept 3 Oct 2026). */
         static const char *const months[] = { N_("Jan"), N_("Feb"), N_("Mar"), N_("Apr"), N_("May"), N_("Jun"),
                                                N_("Jul"), N_("Aug"), N_("Sep"), N_("Oct"), N_("Nov"), N_("Dec") };
@@ -8604,7 +9044,7 @@ static void review_screen(Pc5Ui *ui, Pc5Canvas *c)
     panel(c, x, y, w, h);
     pc5_shadow(c, cx, cy, cw, ch, 14, 50, pc5_mix(ui->review_tint, 0xff000000u, 60) | 0xa0000000u);
     if (ui->review.levels) pc5_draw_cover(c, &ui->review, cx, cy + ch / 2, cw, ch, ch, 14, 256, 256, 0);
-    else pc5_round_rect(c, cx, cy, cw, ch, 14, 0xff1d222bu);
+    else pc5_round_rect(c, cx, cy, cw, ch, 14, 0xff2a3763u);
     if (ui->fetching) {
         pc5_round_rect(c, cx, cy, cw, ch, 14, 0xa0000000u);
         spinner(c, cx + cw / 2, cy + ch / 2, 34, ui->now, C_TEXT);
@@ -8668,8 +9108,78 @@ static void review_screen(Pc5Ui *ui, Pc5Canvas *c)
     hints(ui, c, (int)tx, (int)(y + h - 48), list, n);
 }
 
+/* PC5 modified: a face button in its own colour, as on the controller (Cross blue,
+ * Circle red, Square pink, Triangle green), its symbol in white. */
+static void face_button(Pc5Canvas *c, Glyph glyph, int cx, int cy)
+{
+    const float r = 28, s = r * 0.42f, wdt = r * 0.18f;
+    const uint32_t color = glyph == G_CROSS ? 0xff4268e0u : glyph == G_CIRCLE ? 0xffe43a2cu :
+                           glyph == G_SQUARE ? 0xffe83e8cu : 0xff26a858u;
+
+    pc5_circle(c, cx, cy, r, color);
+    if (glyph == G_CROSS) {
+        pc5_line(c, cx - s, cy - s, cx + s, cy + s, wdt, 0xfff6ead2u);
+        pc5_line(c, cx - s, cy + s, cx + s, cy - s, wdt, 0xfff6ead2u);
+    } else if (glyph == G_CIRCLE) {
+        pc5_ring(c, cx, cy, s, wdt, 0xfff6ead2u);
+    } else if (glyph == G_SQUARE) {
+        pc5_round_frame(c, cx - s, cy - s, 2 * s, 2 * s, 3, wdt, 0xfff6ead2u);
+    } else {
+        pc5_line(c, cx, cy - s * 1.15f, cx - s * 1.05f, cy + s * 0.8f, wdt, 0xfff6ead2u);
+        pc5_line(c, cx - s * 1.05f, cy + s * 0.8f, cx + s * 1.05f, cy + s * 0.8f, wdt, 0xfff6ead2u);
+        pc5_line(c, cx + s * 1.05f, cy + s * 0.8f, cx, cy - s * 1.15f, wdt, 0xfff6ead2u);
+    }
+}
+
+/* One button of the diamond, with its label where (tx, ty, align) says: 0 left, 1 centre, 2 right. */
+static void browse_hint(Pc5Ui *ui, Pc5Canvas *c, Glyph glyph, int bx, int by, int tx, int ty, int align,
+                        const char *label)
+{
+    face_button(c, glyph, bx, by);
+    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, tx, ty, C_TEXT, label, 0, align);
+}
+
+/* PC5 modified: the folder browser's buttons as on the controller - the four face buttons
+ * in their colours in a diamond at the left of a screen whose panel is centred, OPTIONS
+ * below it - instead of the usual row of hints, which in French ran past the panel. The
+ * labels follow Accept/Back (Enter/Back swap places when Circle accepts), as elsewhere. */
+static void browse_hints(Pc5Ui *ui, Pc5Canvas *c)
+{
+    const int cx = 192, cy = 470, off = 62, r = 28;
+    const int ow = pc5_text_width(&ui->fonts, PC5_FACE_BUTTON, "OPTIONS") + 32;
+
+    pc5_circle(c, cx, cy, 140, 0x8c0f131cu);
+    pc5_ring(c, cx, cy, 140, 2, 0x66e7b952u);
+    browse_hint(ui, c, G_TRIANGLE, cx, cy - off, cx, cy - off - r - 12, 1, T("Next drive"));
+    browse_hint(ui, c, G_SQUARE, cx - off, cy, cx - off - r - 14, cy + 6, 2, T("Choose"));
+    if (accept_glyph(ui) == G_CROSS) {
+        browse_hint(ui, c, G_CROSS, cx, cy + off, cx, cy + off + r + 28, 1, T("Enter"));
+        browse_hint(ui, c, G_CIRCLE, cx + off, cy, cx + off + r + 14, cy + 6, 0, T("Back"));
+    } else {
+        browse_hint(ui, c, G_CIRCLE, cx + off, cy, cx + off + r + 14, cy + 6, 0, T("Enter"));
+        browse_hint(ui, c, G_CROSS, cx, cy + off, cx, cy + off + r + 28, 1, T("Back"));
+    }
+    pc5_round_rect(c, cx - ow / 2, 672, ow, 38, 19, 0xf2f6ead2u);
+    pc5_text(c, &ui->fonts, PC5_FACE_BUTTON, cx, 697, 0xff15171cu, "OPTIONS", 0, 1);
+    pc5_text(c, &ui->fonts, PC5_FACE_SMALL, cx, 754, C_DIM, T("Scan all drives"), 0, 1); /* clear of the OPTIONS pill */
+}
+
 static void sources_screen(Pc5Ui *ui, Pc5Canvas *c)
 {
+    if (ui->browse) {
+        /* PC5 modified: the folder browser. The title says where the player is; Square
+         * on a folder reads that folder only, as the scan's list read its games. Its
+         * buttons are the controller diamond at the left (browse_hints), not the row
+         * list_panel draws, which in French ran past the panel. */
+        char title[PC5_PATH + 40];
+
+        pc5_tf(title, sizeof(title), "Choose a game folder - %s", ui->browse_dir);
+        list_panel(ui, c, title, ui->source_count, source_row, T("No folders here"),
+                   T("No folder to choose in here. Circle goes up a level; Options scans the drives as before."),
+                   NULL, 0, 96);
+        browse_hints(ui, c);
+        return;
+    }
     if (ui->update_for) {
         int index = pc5_library_find(&ui->library, ui->launch_id);
         char title[PC5_NAME + 32];
@@ -8765,19 +9275,33 @@ static void install_screen(Pc5Ui *ui, Pc5Canvas *c)
 
 /* A row of buttons, the one at danger (or -1) red when chosen. */
 static void button_row(Pc5Ui *ui, Pc5Canvas *c, float x, float y, const char *const *labels, int count, int chosen,
-                       int danger)
+                       int danger, int accent)
 {
+    /* Glossy bubble buttons: the chosen one lit with a sheen and a gold edge,
+     * the others dark glass with a sheen of their own. With three buttons each
+     * one is as wide as its words need (small face), so a long label such as
+     * "Keep saves" is never cut off. */
+    float bx = x;
     for (int i = 0; i < count; i++) {
-        float bw = count > 2 ? 250 : 316, bx = x + i * (bw + 24), bh = 66;
+        float bw = count > 2 ? fmaxf(180, pc5_text_width(&ui->fonts, PC5_FACE_SMALL, labels[i]) + 56) : 316, bh = 66;
+        Pc5Face face = count > 2 ? PC5_FACE_SMALL : PC5_FACE_LABEL;
+        int tw = count > 2 ? (int)bw - 32 : (int)bw - 40;
         if (i == chosen) {
-            uint32_t fill = i == danger ? C_RED : 0xffeef0f4u;
+            uint32_t fill = i == danger ? C_RED : i == accent ? 0xf52ec4b6u : 0xffeef0f4u;
+            pc5_shadow(c, bx, y + 3, bw, bh, 33, 14, 0x90000000u);
             pc5_round_rect(c, bx, y, bw, bh, 33, fill);
-            pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)(bx + bw / 2), (int)y + 43,
-                     i == danger ? C_TEXT : 0xff111318u, labels[i], (int)bw - 40, 1);
+            pc5_round_rect(c, bx + 6, y + 5, bw - 12, bh * 0.42f, 16, 0x33ffffffu);
+            pc5_round_frame(c, bx, y, bw, bh, 33, 2, i == danger ? 0xffffffffu : 0xffe7b952u);
+            pc5_text(c, &ui->fonts, face, (int)(bx + bw / 2), (int)y + 43,
+                     i == danger ? C_TEXT : 0xff1d2749u, labels[i], tw, 1);
         } else {
-            pc5_round_frame(c, bx, y, bw, bh, 33, 2, 0xff3a404cu);
-            pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)(bx + bw / 2), (int)y + 43, C_DIM, labels[i], (int)bw - 40, 1);
+            pc5_shadow(c, bx, y + 3, bw, bh, 33, 12, 0x90000000u);
+            pc5_round_rect(c, bx, y, bw, bh, 33, 0x661c2748u);
+            pc5_round_rect(c, bx + 6, y + 5, bw - 12, bh * 0.42f, 16, 0x26ffffffu);
+            pc5_round_frame(c, bx, y, bw, bh, 33, 2, 0xff3d4a7au);
+            pc5_text(c, &ui->fonts, face, (int)(bx + bw / 2), (int)y + 43, C_DIM, labels[i], tw, 1);
         }
+        bx += bw + 24;
     }
 }
 
@@ -8785,7 +9309,7 @@ static void two_buttons(Pc5Ui *ui, Pc5Canvas *c, float x, float y, const char *o
                         int second_is_danger)
 {
     const char *labels[2] = { one, two };
-    button_row(ui, c, x, y, labels, 2, chosen, second_is_danger ? 1 : -1);
+    button_row(ui, c, x, y, labels, 2, chosen, second_is_danger ? 1 : -1, -1);
 }
 
 /* A dialog's height (*h) for its title (2 lines at most) and body (at most max_body lines), width
@@ -8804,6 +9328,77 @@ static void dialog_size(Pc5Ui *ui, int width, const char *title, const char *bod
     if (*h < least) *h = least;
 }
 
+/* Where should the game go: two cards, the console's SSD and the drive, each
+ * with its free space and gauge; the text under them follows the selection. */
+static void where_dialog(Pc5Ui *ui, Pc5Canvas *c, const char *title,
+                         const char *console_free, uint64_t console_room, uint64_t console_total,
+                         const char *usb_free, uint64_t usb_room, uint64_t usb_total,
+                         const char *drive_label, const char *drive_sub, int extended)
+{
+    float w = 1368, h = 660, x = (W - w) / 2, y = (H - h) / 2;
+    const char *names[2] = { T("Console PS5"), drive_label };
+    const char *subs[2] = { T("Internal SSD"), drive_sub };
+    const char *frees[2] = { console_free, usb_free };
+    uint64_t rooms[2] = { console_room, usb_room }, totals[2] = { console_total, usb_total };
+    dim(c, 170);
+    panel(c, x, y, w, h);
+    pc5_text(c, &ui->fonts, PC5_FACE_HEAD, (int)x + 64, (int)y + 104, C_TEXT, title, (int)w - 128, 0);
+    pc5_line(c, x + 64, y + 126, x + 184, y + 126, 3, 0xffe7b952u);
+    for (int j = 0; j < 2; j++) {
+        float cw = (w - 96 - 24) / 2, cx = x + 48 + j * (cw + 24), cy = y + 152, ch = 196;
+        int sel = ui->button == j;
+        pc5_shadow(c, cx, cy + 4, cw, ch, 24, 16, 0x70000000u);
+        pc5_round_rect(c, cx, cy, cw, ch, 24, 0xff1c2748u);
+        if (sel) pc5_round_rect(c, cx + 6, cy + 6, cw - 12, ch * 0.42f, 18, 0x26ffffffu);
+        pc5_round_frame(c, cx, cy, cw, ch, 24, sel ? 3 : 2, sel ? 0xffe7b952u : 0xff46538au);
+        float ix = cx + 28, iy = cy + 56, iw = 206, ih = 84;
+        if (j == 0) {
+            /* a classic internal SSD stick: board, chips, gold fingers, screw hole */
+            pc5_round_rect(c, ix, iy + 20, iw, ih - 40, 8, 0xff14453au);
+            pc5_round_frame(c, ix, iy + 20, iw, ih - 40, 8, 2, 0xff78be9cu);
+            for (int k = 0; k < 5; k++)
+                pc5_round_rect(c, ix + 10 + k * 9, iy + ih - 34, 5, 14, 2, 0xffe6be5au);
+            for (int k = 0; k < 3; k++) {
+                pc5_round_rect(c, ix + 58 + k * 50, iy + 28, 40, ih - 56, 5, 0xff0e1418u);
+                pc5_round_frame(c, ix + 58 + k * 50, iy + 28, 40, ih - 56, 5, 1.5f, 0xff8ca0b4u);
+            }
+            pc5_circle(c, ix + iw - 18, iy + ih / 2, 8, 0xff20242cu);
+            pc5_ring(c, ix + iw - 18, iy + ih / 2, 8, 2, 0xffc8d6e8u);
+        } else {
+            /* a USB key: metal plug, coloured body, ring */
+            pc5_round_rect(c, ix, iy + ih * 0.32f, iw * 0.30f, ih * 0.36f, 4, 0xffc4ccd8u);
+            pc5_round_rect(c, ix + 10, iy + ih * 0.42f, 16, ih * 0.16f, 2, 0xff1e222cu);
+            pc5_round_rect(c, ix + 34, iy + ih * 0.42f, 16, ih * 0.16f, 2, 0xff1e222cu);
+            pc5_round_rect(c, ix + iw * 0.28f, iy + 8, iw * 0.52f, ih - 16, 14, 0xff2fa0c4u);
+            pc5_round_rect(c, ix + iw * 0.28f + 6, iy + 13, iw * 0.52f - 12, (ih - 16) * 0.38f, 10, 0x33ffffffu);
+            pc5_round_rect(c, ix + iw * 0.47f, iy + 8, 10, ih - 16, 3, 0xff1d2749u);
+            pc5_ring(c, ix + iw * 0.90f, iy + ih / 2, 13, 4, 0xfff0f6eau);
+            pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)(ix + iw * 0.55f), (int)(iy + ih / 2 + 9), C_TEXT, "USB", 0, 1);
+        }
+        float tx = ix + iw + 24;
+        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)tx, (int)(cy + 64), C_TEXT, names[j], (int)(cx + cw - 32 - tx), 0);
+        if (subs[j][0]) pc5_text(c, &ui->fonts, PC5_FACE_SMALL, (int)tx, (int)(cy + 106), C_DIM, subs[j], (int)(cx + cw - 32 - tx), 0);
+        char free_line[64];
+        if (totals[j]) pc5_tf(free_line, sizeof(free_line), "%s free", frees[j]);
+        else pc5_copy(free_line, sizeof(free_line), frees[j]);
+        pc5_text(c, &ui->fonts, PC5_FACE_LABEL, (int)tx, (int)(cy + 144), 0xff2ec4b6u, free_line, (int)(cx + cw - 32 - tx), 0);
+        float gw = cx + cw - 32 - tx;
+        pc5_round_rect(c, tx, cy + 162, gw, 12, 6, 0x33ffffffu);
+        if (totals[j]) {
+            float frac = (float)rooms[j] / (float)totals[j];
+            if (frac > 1) frac = 1;
+            if (frac > 0.02f) pc5_round_rect(c, tx, cy + 162, gw * frac, 12, 6, 0xf52ec4b6u);
+        }
+    }
+    const char *body = ui->button == 0
+        ? T("Installing on the console's internal SSD: the game starts straight from the console, with no drive to keep plugged in. Saves stay on the console.")
+        : extended ? T("Installing on the extended storage: games launch from this drive. Saves stay on the console.")
+        : T("Games run from their installation drive, which must stay connected to a fast USB port. Saves stay on the console.");
+    pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, (int)x + 64, (int)y + 392, (int)w - 128, 3, 40, C_DIM, body, 1);
+    const char *labels[2] = { T("Console"), drive_label };
+    two_buttons(ui, c, x + (w - 656) / 2, y + h - 118, labels[0], labels[1], ui->button, 0);
+}
+
 static void confirm_dialog(Pc5Ui *ui, Pc5Canvas *c, const char *title, const char *body, const char *one,
                            const char *two, int danger, const Pc5Picture *thumb)
 {
@@ -8818,14 +9413,14 @@ static void confirm_dialog(Pc5Ui *ui, Pc5Canvas *c, const char *title, const cha
     pc5_text_wrap(c, &ui->fonts, PC5_FACE_HEAD, (int)tx, (int)y + 110, (int)(x + w - 64 - tx), title_lines, 50, C_TEXT, title, 0);
     pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, (int)tx, (int)(y + body_y), (int)(x + w - 64 - tx), body_lines, 42, C_DIM,
                   body, 0);
-    two_buttons(ui, c, tx, y + h - 120, one, two, ui->button, danger);
+    two_buttons(ui, c, x + (w - 656) / 2, y + h - 120, one, two, ui->button, danger); /* centred on the window */
 }
 
 /* The same with three buttons, the third the dangerous one. */
 static void confirm3_dialog(Pc5Ui *ui, Pc5Canvas *c, const char *title, const char *body, const char *one,
-                            const char *two, const char *three, const Pc5Picture *thumb)
+                            const char *two, const char *three, int accent, const Pc5Picture *thumb)
 {
-    float w = 1100, h, x = (W - w) / 2, y, tx = x + 64 + (thumb && thumb->levels ? 160 + 56 : 0), body_y;
+    float w = 1240, h, x = (W - w) / 2, y, tx = x + 64 + (thumb && thumb->levels ? 160 + 56 : 0), body_y;
     const char *labels[3] = { one, two, three };
     int title_lines, body_lines;
     dialog_size(ui, (int)(x + w - 64 - tx), title, body, 6, thumb && thumb->levels ? 500 : 0, &title_lines, &body_lines,
@@ -8837,7 +9432,12 @@ static void confirm3_dialog(Pc5Ui *ui, Pc5Canvas *c, const char *title, const ch
     pc5_text_wrap(c, &ui->fonts, PC5_FACE_HEAD, (int)tx, (int)y + 110, (int)(x + w - 64 - tx), title_lines, 50, C_TEXT, title, 0);
     pc5_text_wrap(c, &ui->fonts, PC5_FACE_BODY, (int)tx, (int)(y + body_y), (int)(x + w - 64 - tx), body_lines, 42, C_DIM,
                   body, 0);
-    button_row(ui, c, tx, y + h - 120, labels, 3, ui->button, 2);
+    {
+        float total = 48;
+        for (int i = 0; i < 3; i++)
+            total += fmaxf(180, pc5_text_width(&ui->fonts, PC5_FACE_SMALL, labels[i]) + 56);
+        button_row(ui, c, x + (w - total) / 2, y + h - 120, labels, 3, ui->button, 2, accent); /* centred on the window */
+    }
 }
 
 static void message_dialog(Pc5Ui *ui, Pc5Canvas *c)
@@ -8884,7 +9484,7 @@ static int qr_draw(Pc5Canvas *c, const Pc5Qr *qr, int x, int y, int box)
     x = (int)rtl_box(c, (float)x, (float)box);
     x += (box - side) / 2;
     y += (box - side) / 2;
-    fill(c, x, y, side, side, 0xffffffffu);
+    fill(c, x, y, side, side, 0xfff6ead2u);
     for (int my = 0; my < qr->size; my++)
         for (int mx = 0; mx < qr->size;) {
             int run = 0;
@@ -9053,7 +9653,7 @@ static void upgrade_screen(Pc5Ui *ui, Pc5Canvas *c)
 
 static void start_screen(Pc5Ui *ui, Pc5Canvas *c, const char *line, int can_skip)
 {
-    pc5_clear(c, 0xff07080au);
+    pc5_clear(c, 0xff0d1226u);
     int w = pc5_text_width(&ui->fonts, PC5_FACE_TITLE, "PC5");
     int x = 960 - w / 2;
     (void)rtl_wordmark(c, &ui->fonts, PC5_FACE_TITLE, x, 500, C_TEXT, C_ACCENT);
@@ -9274,7 +9874,7 @@ static void files_menu_screen(Pc5Ui *ui, Pc5Canvas *c)
                    label, about, value);
     }
     Hint list[] = { { accept_glyph(ui), T("Choose") }, { back_glyph(ui), T("Back") } };
-    hints(ui, c, (int)x + 64, 1012, list, 2);
+    hints_fixed(ui, c, (int)x + 64, 912, list, 2, 330);
 }
 
 /* A line of the file being changed: its number, then as much of it as fits. */
@@ -9351,7 +9951,7 @@ static void files_edit_menu_screen(Pc5Ui *ui, Pc5Canvas *c)
                    label, about, "");
     }
     Hint list[] = { { accept_glyph(ui), T("Choose") }, { back_glyph(ui), T("Back") } };
-    hints(ui, c, (int)x + 64, 1012, list, 2);
+    hints_fixed(ui, c, (int)x + 64, 912, list, 2, 330);
 }
 
 /* Copying, moving or deleting: how far, and Back to stop. */
@@ -9396,7 +9996,7 @@ static void files_draw(Pc5Ui *ui, Pc5Canvas *c)
         if (ui->screen == S_FILES_EDIT_LEAVE) {
             pc5_tf(title, sizeof(title), "Save the changes to %.200s?", slash ? slash + 1 : ui->edit_path);
             confirm3_dialog(ui, c, title, T("Don't save leaves the file as it was before."), T("Cancel"), T("Save"),
-                            T("Don't save"), NULL);
+                            T("Don't save"), -1, NULL);
         }
         return;
     }
@@ -9410,7 +10010,7 @@ static void files_draw(Pc5Ui *ui, Pc5Canvas *c)
         confirm3_dialog(ui, c, title,
                         T("Skip leaves those as they are. Keep both gives the new ones a name like \xe2\x80\x9cname (2)\xe2\x80\x9d. "
                           "Replace overwrites files and puts folders' contents together."),
-                        T("Skip"), T("Keep both"), T("Replace"), NULL);
+                        T("Skip"), T("Keep both"), T("Replace"), -1, NULL);
         break;
     }
     case S_FILES_DELETE: {
@@ -9467,7 +10067,7 @@ static void boot_overlay(Pc5Ui *ui, Pc5Canvas *c)
     float lh = 120 * scale, lw = ui->art_logo.px ? (float)ui->art_logo.w * lh / (float)ui->art_logo.h : 0, x = (W - lw) / 2, y = 470 - lh / 2;
     /* the glow behind it, breathing once */
     float glow = in * (0.6f + 0.4f * sinf((float)t / 600.0f));
-    pc5_shadow(c, x + lw * 0.1f, y + lh * 0.2f, lw * 0.8f, lh * 0.6f, 40, 120, (uint32_t)(glow * 110 * cover / 256) << 24 | 0x4d7cffu);
+    pc5_shadow(c, x + lw * 0.1f, y + lh * 0.2f, lw * 0.8f, lh * 0.6f, 40, 120, (uint32_t)(glow * 110 * cover / 256) << 24 | 0xe7b952u);
     if (ui->art_logo.px) pc5_draw_image(c, &ui->art_logo, x, y, lw, lh, alpha);
     else {
         int w = pc5_text_width(&ui->fonts, PC5_FACE_HERO, "PC5");
@@ -9482,7 +10082,7 @@ static void boot_overlay(Pc5Ui *ui, Pc5Canvas *c)
     /* the line of light under it, opening from the middle */
     if (t > 250) {
         float p = t > 1150 ? 1 : (float)(t - 250) / 900, half = 330 * p * (2 - p);
-        pc5_shadow(c, 960 - half, y + lh + 34, 2 * half, 3, 1.5f, 16, (uint32_t)(150 * cover / 256) << 24 | 0x4d7cffu);
+        pc5_shadow(c, 960 - half, y + lh + 34, 2 * half, 3, 1.5f, 16, (uint32_t)(150 * cover / 256) << 24 | 0xe7b952u);
         pc5_round_rect(c, 960 - half, y + lh + 34, 2 * half, 3, 1.5f, (uint32_t)(230 * cover / 256) << 24 | 0xcfe0ffu);
     }
     ui->dirty = 1;
@@ -9502,6 +10102,17 @@ void pc5_ui_draw(Pc5Ui *ui, Pc5Canvas *c)
         break;
     case S_UPDATE:
         start_screen(ui, c, T("Checking for a newer PC5"), 0);
+        break;
+    case S_SOURCES:
+    case S_REVIEW:
+    case S_INSTALL_WHERE:
+    case S_INSTALL:
+    case S_STOP:
+    case S_SETTINGS:
+    case S_SETTINGS_TYPING:
+    case S_BUTTONS:
+    case S_KEYS:
+        backdrop(ui, c); /* the install and settings windows stand on the waves alone: nothing behind them */
         break;
     case S_COMPATIBILITY:
     case S_COMPAT_SEARCH:
@@ -9618,37 +10229,28 @@ void pc5_ui_draw(Pc5Ui *ui, Pc5Canvas *c)
         break;
     }
     case S_INSTALL_WHERE: {
-        char title[300], body[600], console_free[32] = "?", usb_free[32] = "?";
-        uint64_t room = 0;
+        char title[300], console_free[32] = "?", usb_free[32] = "?", drive_sub[64] = "";
+        uint64_t console_room = 0, console_total = 0, usb_room = 0, usb_total = 0;
         const char *drive = strrchr(ui->where_usb, '/');
-        if (!pc5_free_bytes(ui->root, &room)) pc5_size_text(room, console_free, sizeof(console_free));
-        if (!pc5_free_bytes(ui->where_usb, &room)) pc5_size_text(room, usb_free, sizeof(usb_free));
+        if (!pc5_space_bytes(ui->root, &console_room, &console_total)) pc5_size_text(console_room, console_free, sizeof(console_free));
+        if (!pc5_space_bytes(ui->where_usb, &usb_room, &usb_total)) pc5_size_text(usb_room, usb_free, sizeof(usb_free));
         if (ui->where_for) pc5_tf(title, sizeof(title), "Where should the %d games go?", ticked_count(ui));
         else pc5_tf(title, sizeof(title), "Where should %s go?", ui->folder.name);
         /* extended storage (/mnt/ext0, the M.2 drive) is named as such */
         int extended = !strncmp(ui->where_usb, "/mnt/ext", 8);
-        if (extended)
-            pc5_tf(body, sizeof(body),
-                     "The console has %s free. Extended storage (%.40s) has %s free: a game there plays from its PC5 "
-                     "folder. Its saves stay on the console either way.",
-                     console_free, drive ? drive + 1 : ui->where_usb, usb_free);
-        else
-            pc5_tf(body, sizeof(body),
-                     "The console has %s free. The USB drive (%.40s) has %s free: a game there plays from its PC5 folder, so "
-                     "keep the drive plugged into a fast port. Its saves stay on the console either way.",
-                     console_free, drive ? drive + 1 : ui->where_usb, usb_free);
-        /* With more than one drive, the second button names the drive left and right go through. */
+        /* With more than one drive, the second card names the drive left and right go through. */
         char drive_label[64];
         if (ui->where_count > 1) {
-            char more[200];
-            size_t n = strlen(body);
             drive_name(ui->where_usb, drive_label, sizeof(drive_label));
-            pc5_tf(more, sizeof(more), "Left and right choose among the %d drives a game can go on.", ui->where_count);
-            snprintf(body + n, sizeof(body) - n, " %s", more);
-        } else pc5_copy(drive_label, sizeof(drive_label), extended ? T("Extended storage") : T("USB drive"));
+            pc5_copy(drive_sub, sizeof(drive_sub), T("USB drive"));
+        } else {
+            pc5_copy(drive_label, sizeof(drive_label), extended ? T("Extended storage") : T("USB drive"));
+            if (!extended && drive && drive[1]) pc5_tf(drive_sub, sizeof(drive_sub), "%.40s", drive + 1);
+        }
         if (ui->where_for) sources_screen(ui, c);
         else review_screen(ui, c);
-        confirm_dialog(ui, c, title, body, T("Console"), drive_label, 0, NULL);
+        where_dialog(ui, c, title, console_free, console_room, console_total, usb_free, usb_room, usb_total,
+                     drive_label, drive_sub, extended);
         break;
     }
     case S_SAVES_ASK: {
@@ -9737,7 +10339,7 @@ void pc5_ui_draw(Pc5Ui *ui, Pc5Canvas *c)
             confirm3_dialog(ui, c, line,
                             T("Keep saves: the game goes, its saves and settings stay, and installing it again puts them back. "
                             "Delete all: the game, its saves and settings go, with no backup and no undo."),
-                            T("Cancel"), T("Keep saves"), T("Delete all"), thumb);
+                            T("Cancel"), T("Keep saves"), T("Delete all"), 1, thumb); /* Garder les sauvegardes en vert d'eau */
         else
             confirm_dialog(ui, c, line,
                            T("This deletes the game and all its saves and settings. There is no backup and no undo."),
@@ -9918,7 +10520,7 @@ int pc5_make_card(const Pc5Fonts *fonts, const char *title, const Pc5Image *icon
     if (tint) *tint = base;
     for (int y = 0; y < ch; y++) {
         float t = (float)y / (ch - 1);
-        uint32_t color = pc5_mix(pc5_mix(base, 0xffffffffu, 30), 0xff07080au, (int)(70 + t * 170));
+        uint32_t color = pc5_mix(pc5_mix(base, 0xfff6ead2u, 30), 0xff0d1226u, (int)(70 + t * 170));
         for (int x = 0; x < cw; x++) card->px[(size_t)y * cw + (size_t)x] = color;
     }
     /* A soft light behind the picture. */
@@ -9927,7 +10529,7 @@ int pc5_make_card(const Pc5Fonts *fonts, const char *title, const Pc5Image *icon
             float dx = (x - cw / 2.0f) / 260.0f, dy = (y - 270.0f) / 260.0f, d = dx * dx + dy * dy;
             if (d < 1) {
                 uint32_t *p = &card->px[(size_t)y * cw + (size_t)x];
-                *p = pc5_mix(*p, pc5_mix(base, 0xffffffffu, 90), (int)((1 - d) * (1 - d) * 90));
+                *p = pc5_mix(*p, pc5_mix(base, 0xfff6ead2u, 90), (int)((1 - d) * (1 - d) * 90));
             }
         }
     if (icon && icon->px) {

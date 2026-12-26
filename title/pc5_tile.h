@@ -97,7 +97,11 @@ int pc5_tile_art(const char *tile, const char *title_id, const char *library_roo
  * folder that is still there is that PC5's, and left alone. Leftovers of a tile made or
  * replaced part way (.staging-<ID>, .old-<ID>) are deleted. With library_root, also its
  * art again (pc5_tile_art, with user) when one of its game's pictures is newer than
- * it. log, when given, gets a line for each. How many were refreshed. */
+ * it. log, when given, gets a line for each. How many were refreshed.
+ * PC5 modified: a tile of this PC5 whose game is no longer in that library (no profile
+ * file and no listing) is deleted with its folder, an orphan ShadowMountPlus would
+ * otherwise keep registering; a game on an unplugged USB drive is still in the
+ * library, so its tile stays. */
 int pc5_tile_refresh(const char *tiles, const char *pc5, const char *library_root, const char *user,
                      void (*log)(void *context, const char *line), void *context);
 
