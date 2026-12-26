@@ -6836,13 +6836,13 @@ static void test_home(void)
     /* A game without a cover gets a plain picture. */
     CHECK(!pc5_home_add(tiles, template_dir, root, "plain", "plain", "Plain", again, error, sizeof(error)) &&
           strcmp(again, id), "a game without a cover: its own tile %s", again);
-    CHECK(pc5_home_remove(tiles, "neon") == 1, "taken away");
+    CHECK(pc5_home_remove(tiles, "neon", NULL, NULL) == 1, "taken away");
     CHECK(!pc5_home_find(tiles, "neon", again), "gone");
     path(file, sizeof(file), "%s/%s", tiles, id);
     CHECK(!pc5_exists(file), "its folder deleted");
     path(file, sizeof(file), "%s/PPSA99300/forwarder.json", tiles);
     CHECK(pc5_exists(file), "another app's tile stays");
-    CHECK(pc5_home_remove(tiles, "neon") == 0 && pc5_home_remove(tiles, "plain") == 1, "each game's own");
+    CHECK(pc5_home_remove(tiles, "neon", NULL, NULL) == 0 && pc5_home_remove(tiles, "plain", NULL, NULL) == 1, "each game's own");
     path(missing, sizeof(missing), "%s/nowhere", work);
     CHECK(pc5_home_add(tiles, missing, root, "neon", "neon", "Neon Drift", id, error, sizeof(error)) == -1 &&
           strstr(error, "pc5/forwarder") && !id[0], "no tile program: %s", error);
@@ -7128,6 +7128,12 @@ static void test_tile_make(void)
     pc5_write_file(file, lapy, lapy_size);
     path(file, sizeof(file), "%s/profiles", root);
     pc5_mkdirs(file);
+    /* Its profile, as an installed game has: refresh (PC5 modified) deletes the folder
+     * of a tile whose game has neither profile nor listing, so this tile stays. */
+    path(file, sizeof(file), "%s/profiles/neon.profile", root);
+    write_text(file, "[application]\nid = neon\nname = Neon Drift\nexecutable = C:\\Games\\Neon Drift\\neon.exe\n"
+                     "working_directory = C:\\Games\\Neon Drift\nprefix = neon\nruntime = wine-wow64\n"
+                     "architecture = pe64\ngraphics = vulkan\n");
     pc5_buf_free(&text);
 
     Pc5TileMake make = { tiles, pc5, root, "neon", "neon", "Neon Drift", NULL };
@@ -7334,6 +7340,21 @@ static void test_tile_make(void)
         CHECK(pc5_tile_refresh(tiles, pc5, root, NULL, NULL, NULL) == 1, "and this PC5's again once it is gone");
     }
 
+    /* A tile of a game no longer in the library (no profile, no listing: the library
+     * deleted outside PC5, as when prospero-win was removed by hand) is deleted with
+     * its folder by the refresh, so ShadowMountPlus cannot register it again. */
+    {
+        Pc5TileMake gone_make = { tiles, pc5, root, "gone", "gone", "Gone", NULL };
+        char gone_id[16], line2[PC5_PATH + 200] = "";
+
+        CHECK(pc5_tile_make(&gone_make, gone_id, error, sizeof(error)) == PC5_TILE_MADE, "a tile for a missing game: %s", error);
+        CHECK(pc5_tile_refresh(tiles, pc5, root, NULL, test_log_line, line2) == 1 &&
+              strstr(line2, "PC5 tile removed") && strstr(line2, gone_id), "the orphan tile deleted: %s", line2);
+        path(file, sizeof(file), "%s/%s", tiles, gone_id);
+        CHECK(!pc5_exists(file), "its folder gone");
+        CHECK(pc5_home_find(tiles, "neon", again) && !strcmp(again, id), "a library game's tile kept");
+    }
+
     /* Left by a PC5 stopped part way: a staged tile and an old one put aside, deleted. */
     path(file, sizeof(file), "%s/.staging-PPSA99777/eboot.bin", tiles);
     write_text(file, "half a tile");
@@ -7361,7 +7382,7 @@ static void test_tile_make(void)
             registered |= (made_id[8] - '0') % 2 == 1;
             path(dir, sizeof(dir), "%s/app/%s/sce_sys/icon0.png", user, made_id);
             registered |= pc5_exists(dir);
-            pc5_home_remove(tiles, "fresh");
+            pc5_home_remove(tiles, "fresh", NULL, NULL);
         }
         CHECK(!registered, "20 new tiles: never a registered app's ID, no art under /user: %s %s", made_id, error);
         path(dir, sizeof(dir), "%s/app/PPSA99201/sce_sys/icon0.png", user);
@@ -7383,7 +7404,7 @@ static void test_tile_make(void)
     }
 
     /* Taken away: the tile goes, PC5 stays. */
-    CHECK(pc5_home_remove(tiles, "neon") == 1, "taken away");
+    CHECK(pc5_home_remove(tiles, "neon", NULL, NULL) == 1, "taken away");
     path(file, sizeof(file), "%s/%s", tiles, id);
     CHECK(!pc5_exists(file), "its folder gone");
     path(file, sizeof(file), "%s/win/wine/lib/wine/x86_64-unix/ntdll.prx", pc5);

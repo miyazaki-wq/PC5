@@ -285,6 +285,21 @@ int pc5_free_bytes(const char *path, uint64_t *bytes)
     *bytes = (uint64_t)answer.st.f_bavail * answer.st.f_bsize;
     return 0;
 }
+
+int pc5_space_bytes(const char *path, uint64_t *free_bytes, uint64_t *total_bytes)
+{
+    union { struct statfs st; uint64_t room[512]; } answer;
+    int fd = open(path, O_RDONLY | O_DIRECTORY);
+
+    if (fd < 0) return -1;
+    memset(&answer, 0, sizeof(answer));
+    int status = _fstatfs(fd, &answer.st);
+    close(fd);
+    if (status || !answer.st.f_bsize) return -1;
+    if (free_bytes) *free_bytes = (uint64_t)answer.st.f_bavail * (uint64_t)answer.st.f_bsize;
+    if (total_bytes) *total_bytes = (uint64_t)answer.st.f_blocks * (uint64_t)answer.st.f_bsize;
+    return 0;
+}
 #else
 int pc5_free_bytes(const char *path, uint64_t *bytes)
 {
@@ -292,6 +307,17 @@ int pc5_free_bytes(const char *path, uint64_t *bytes)
 
     if (statvfs(path, &st)) return -1;
     *bytes = (uint64_t)st.f_bavail * (uint64_t)(st.f_frsize ? st.f_frsize : st.f_bsize);
+    return 0;
+}
+
+int pc5_space_bytes(const char *path, uint64_t *free_bytes, uint64_t *total_bytes)
+{
+    struct statvfs st;
+
+    if (statvfs(path, &st)) return -1;
+    uint64_t unit = (uint64_t)(st.f_frsize ? st.f_frsize : st.f_bsize);
+    if (free_bytes) *free_bytes = (uint64_t)st.f_bavail * unit;
+    if (total_bytes) *total_bytes = (uint64_t)st.f_blocks * unit;
     return 0;
 }
 #endif

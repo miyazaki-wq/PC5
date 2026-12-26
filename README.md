@@ -151,3 +151,60 @@ payload SDK and boilerplate, and the Lapy helper. Also:
 
 PC5 is not made by or connected to Sony, Valve, GOG, GitHub, PCGamingWiki or the Wikimedia
 Foundation.
+
+## Modifications apportées sur cette version
+
+Fork non officiel basé sur PC5 (par bornaradusin). Cette version accumule
+toutes les modifications suivantes, de la base technique à la refonte
+complète de l'interface.
+
+### Installation et sources USB
+- Navigateur de dossiers USB : on parcourt la clé, on choisit un dossier,
+  un zip ou un setup à installer.
+- Installation de plusieurs jeux à la suite (cases à cocher).
+- Jeux installables sur disque USB sans les déplacer : ils se lancent
+  depuis leur dossier sur le disque.
+- Ports USB lents autorisés.
+- Fenêtre de destination refaite : cartes Console PS5 / disque USB avec
+  l'espace libre réel et une jauge, et un texte différent selon le disque
+  sélectionné.
+
+### Bibliothèque et lancement
+- Bibliothèque en carrousel animé de pochettes portrait façon console.
+- Infos du jeu sous le carrousel (API, bits, résolution, manette, USB)
+  et gros bouton Jouer.
+- Accueil simplifié : seul le panneau « Ajouter un jeu » est affiché.
+- Personnalisation des touches de la manette depuis le menu du jeu.
+
+### Tuiles PS5 et désinstallation
+- Pastilles (tuiles) écran d'accueil en plein cadre, créées
+  automatiquement à partir de la jaquette du jeu.
+- Nettoyage automatique des pastilles orphelines.
+- Désinstallation complète repensée : choix entre garder les
+  sauvegardes ou tout supprimer, fichiers externes conservés ou non,
+  fenêtre centrée avec « Garder les sauvegardes » en vert d'eau.
+
+### Interface refaite
+- Nouveau look façon Wii : fenêtres en bulles, fond fixe « vagues
+  noires » partout (plus de fond par jeu).
+- Dock principal : Accueil, Bibliothèque, Installer, Paramètres.
+- Menu du jeu (Triangle) en fenêtre bulle centrée, pochette réduite.
+- Compatibilité retirée de la page principale, mais toujours accessible
+  via Réglages › Entretien du jeu.
+- Fenêtres Installer et Paramètres sur fond propre, sans les jeux
+  derrière.
+
+### Base et visuels
+- Écran de chargement fonctionnel qui se remplit progressivement
+  (au lieu de la barre vide d'origine).
+- Nouveaux visuels : fond d'accueil, jaquette par défaut et écran de
+  chargement redessinés.
+- Mises à jour automatiques depuis le dépôt d'origine désactivées
+  par défaut.
+
+## Aperçu de l’interface
+
+![Accueil](docs/screenshots/accueil.jpg)
+![Bibliothèque](docs/screenshots/bibliotheque.jpg)
+![Installer](docs/screenshots/installer.jpg)
+![Destination d’installation](docs/screenshots/destination.jpg)

@@ -218,7 +218,8 @@ typedef struct Pc5Install {
     int update, moving;
     char game_dir[PC5_PATH];
     uint32_t skipped;
-    /* a game played from its USB drive as it was (from before 2.0.3), nothing copied */
+    /* a game played from its USB drive as it was (from before 2.0.3), nothing copied;
+     * PC5 modified: also a folder already on the chosen drive (outside its PC5/INSTALL) */
     int in_place;
     /* pc5_install_begin_on_usb: the game's folder on a USB drive (usb_dest, <drive>/PC5/<name>),
      * moved there from the drive's PC5/INSTALL folder (usb_move), and moved there now (usb_moved) */
@@ -240,7 +241,9 @@ int pc5_install_begin(Pc5Install *install, const char *root, const char *templat
 /* The same with the game's folder on the USB drive at usb_root (one of the USB drives'
  * roots), in its PC5 folder (PC5_USB_HOME/<name>), and only its Windows on the console; its
  * folder there is a link to the drive's (pc5_usb_link). A game in the drive's own PC5/INSTALL
- * folder is moved, not copied. usb_root NULL or "": pc5_install_begin. */
+ * folder is moved, not copied. PC5 modified: a folder already on that drive, outside its
+ * PC5/INSTALL folder, is played from where it is (in_place): it is not moved to PC5/<name>
+ * and nothing of it is copied. usb_root NULL or "": pc5_install_begin. */
 int pc5_install_begin_on_usb(Pc5Install *install, const char *root, const char *template_prefix,
                              const Pc5Folder *folder, int exe, Pc5Image *cover, uint32_t tint, const char *cover_source,
                              const char *usb_root);
@@ -257,7 +260,8 @@ int pc5_usb_install_root(const char *path, char *out, size_t size);
 double pc5_usb_read_speed(const char *folder);
 /* Playing from a USB drive needs this much (MB a second): a drive on a USB 2.0 port (the
  * original PS5's front USB-A) reads at about 40 at most, one on a fast port several times
- * more. Settable for tests. */
+ * more. Settable for tests. PC5 modified: the default is 0, so no port is refused for
+ * speed; tests still raise it to exercise the refusal. */
 extern double pc5_play_min_speed;
 enum { PC5_SPEED_READ = 32 << 20, PC5_SPEED_SMALLEST = 8 << 20 };
 /* Bytes an install of folder to play from its USB drive needs on the console: its Windows

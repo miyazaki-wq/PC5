@@ -26,7 +26,9 @@ enum { PC5_SETUP_INSTALLER = 1, PC5_SETUP_ZIP = 2 };
  * are /mnt/usb0 to /mnt/usb7), and installers (setup): a setup program at
  * the top of a root (or its Games folder), a folder with installers at
  * its top and no folders in it, and a game's .zip at the top of a root (or its
- * Games folder). Returns how many, sorted by name. */
+ * Games folder). PC5 modified: a folder at the top holding several game
+ * folders (a folder of games) is looked into too, so each game in it is
+ * offered on its own. Returns how many, sorted by name. */
 int pc5_source_scan(const char *const roots[], Pc5Source *out, int max);
 
 /* The installers a setup source unpacks (its path, or those at the top of its folder): how many
